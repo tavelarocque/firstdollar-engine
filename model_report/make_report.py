@@ -3077,86 +3077,115 @@ def render_after_launch(report):
 
 # ---------------------------------------------------------------- sharing chain (referral)
 
-def _first_key(obj, keys):
-    for key in keys:
-        if isinstance(obj, dict) and obj.get(key) is not None:
-            return obj[key]
-    return None
+def _hop_row(raw):
+    """One by_hop entry as (hop, recipients, buyers, p10, p90); None when a required number is missing."""
+    if not isinstance(raw, dict):
+        return None
+    if not all(is_number(raw.get(k)) for k in ("hop", "recipients", "buyers")):
+        return None
+    p10, p90 = raw.get("p10"), raw.get("p90")
+    band = (float(p10), float(p90)) if is_number(p10) and is_number(p90) and p90 >= p10 else None
+    return int(raw["hop"]), float(raw["recipients"]), float(raw["buyers"]), band
 
 
 def valid_referral(report):
-    """The engine's referral block, read loosely while its shape settles; None leaves the panel out."""
+    """The engine's referral block when it can be drawn, else None (the panel is then left out).
+
+    Shape: r, r_interval, by_hop [{hop, recipients, buyers, p10, p90}], extra_buyers,
+    per_ticket [{name, p_first_sale_without, p_first_sale_with}], drops_off_at_hop,
+    observed (optional), assumptions.
+    """
     block = report.get("referral")
-    if not isinstance(block, dict):
+    if not isinstance(block, dict) or not isinstance(block.get("by_hop"), list):
         return None
-    hops = _first_key(block, ("hops", "by_hop", "chain"))
-    if not isinstance(hops, list):
+    hops = [row for row in (_hop_row(raw) for raw in block["by_hop"]) if row is not None]
+    if not hops:
         return None
-    rows = []
-    for i, hop in enumerate(hops, 1):
-        if not isinstance(hop, dict):
-            continue
-        number = _first_key(hop, ("hop", "index", "n"))
-        recipients = _first_key(hop, ("expected_recipients", "recipients", "reached"))
-        buyers = _first_key(hop, ("expected_buyers", "buyers", "sales"))
-        if not is_number(recipients) or not is_number(buyers):
-            continue
-        rows.append((int(number) if is_number(number) else i, float(recipients), float(buyers)))
-    if not rows:
-        return None
-    p = block.get("p_first_sale") if isinstance(block.get("p_first_sale"), dict) else {}
-    with_ref = _first_key(block, ("p_first_sale_with", "p_first_sale_with_referral", "with_referral")) \
-        if not p else _first_key(p, ("with", "with_referral"))
-    without = _first_key(block, ("p_first_sale_without", "p_first_sale_without_referral", "without_referral")) \
-        if not p else _first_key(p, ("without", "without_referral"))
-    drop = _first_key(block, ("drops_off_at_hop", "drop_off_hop", "dropoff_hop"))
-    if not is_number(drop):
-        # Fallback: the first hop that reaches fewer than one person.
-        drop = next((n for n, r, _ in rows if r < 1.0), None)
-    return {
-        "product": block.get("product"),
-        "hops": rows,
-        "with": with_ref if is_number(with_ref) else None,
-        "without": without if is_number(without) else None,
-        "drop": int(drop) if is_number(drop) else None,
-    }
+    return block, sorted(hops)
+
+
+def _r_text(value):
+    return "%.2g" % value
+
+
+def r_sentence(r, interval):
+    """r in words: how many new sharers each sharer brings, and what that means for the chain."""
+    if r < 1:
+        fate = "so the chain fades"
+    elif r < 1.05:
+        fate = "so the chain about holds steady"
+    else:
+        fate = "so the chain keeps growing"
+    text = "Each sharer leads to about %s new sharers, %s." % (_r_text(r), fate)
+    if isinstance(interval, list) and len(interval) == 2 and all(is_number(v) for v in interval):
+        low, high = sorted(interval)
+        text += " Range %s to %s." % (_r_text(low), _r_text(high))
+    return text
 
 
 def render_referral(report):
-    """Sharing chain: expected recipients and buyers by hop, and the chance of a first sale with and without it."""
-    ref = valid_referral(report)
-    if ref is None:
+    """Sharing chain: r, people reached and buyers by hop with their p10 to p90, the drop-off hop,
+    and the top ticket's chance of a first sale with and without sharing."""
+    found = valid_referral(report)
+    if found is None:
         return ""
-    top = max(r for _, r, _ in ref["hops"]) or 1.0
+    block, hops = found
+    drop = block.get("drops_off_at_hop")
+    drop = int(drop) if is_number(drop) else None
+    top = max([r for _, r, _, _ in hops] + [band[1] for _, _, _, band in hops if band]) or 1.0
+
+    def at(v):
+        return 100.0 * max(0.0, min(v, top)) / top
     rows = []
-    for number, recipients, buyers in ref["hops"]:
+    for number, recipients, buyers, band in hops:
         state = ""
-        if ref["drop"] is not None:
-            state = " hop-drop" if number == ref["drop"] else (" hop-after" if number > ref["drop"] else "")
-        # One bar per hop, people reached: buyers are a small fraction, so they are given as numbers.
+        if drop is not None:
+            state = " hop-drop" if number == drop else (" hop-after" if number > drop else "")
+        rng = ('<span class="hop-range" style="left:%.2f%%;width:%.2f%%"></span>' % (
+            at(band[0]), max(at(band[1]) - at(band[0]), 0.3))) if band else ""
+        tip = "Hop %d: %s people reached%s, %s buyers" % (
+            number, fmt_sales(recipients), " (p10 %s to p90 %s)" % (fmt_sales(band[0]), fmt_sales(band[1])) if band else "",
+            fmt_sales(buyers, True))
         rows.append(
-            '<div class="hop%s" data-tip="Hop %d: %s people reached, %s buyers">'
-            '<span class="hop-n">Hop %d%s</span>'
-            '<span class="pair-track"><span class="pair-fill hop-reach" style="width:%.2f%%"></span></span>'
-            '<span class="hop-val num">%s</span><span class="hop-val num">%s</span></div>' % (
-                state, number, fmt_sales(recipients), fmt_sales(buyers, True), number,
-                ' <span class="tag tag-drop">drops off</span>' if state == " hop-drop" else "",
-                100.0 * recipients / top, fmt_sales(recipients), fmt_sales(buyers, True)))
+            '<div class="hop%s" data-tip="%s"><span class="hop-n">Hop %d%s</span>'
+            '<span class="hop-bars"><span class="pair-track hop-track"><span class="pair-fill hop-reach" style="width:%.2f%%"></span>%s</span>'
+            '<span class="pair-track hop-track-b"><span class="pair-fill hop-buy" style="width:%.2f%%"></span></span></span>'
+            '<span class="hop-val num">%s%s</span><span class="hop-val num">%s</span></div>' % (
+                state, esc(tip), number, ' <span class="tag tag-drop">drops off</span>' if state == " hop-drop" else "",
+                at(recipients), rng, at(buyers),
+                fmt_sales(recipients), '<span class="hop-band">%s to %s</span>' % (
+                    fmt_sales(band[0]), fmt_sales(band[1])) if band else "",
+                fmt_sales(buyers, True)))
+    # The top ticket: the engine's first ticket, matched by name in per_ticket.
+    tickets = report.get("tickets") or []
+    top_name = tickets[0].get("name") if tickets and isinstance(tickets[0], dict) else None
+    entry = next((t for t in block.get("per_ticket") or []
+                  if isinstance(t, dict) and top_name and t.get("name") == top_name), None)
     tiles = []
-    if ref["without"] is not None:
-        tiles.append(render_tile("P(first sale) without sharing", fmt_prob(ref["without"])))
-    if ref["with"] is not None:
-        tiles.append(render_tile("P(first sale) with sharing", fmt_prob(ref["with"]), "tile-hero"))
-    drop = ('<p class="hop-note">The chain drops off at hop %d.</p>' % ref["drop"]) if ref["drop"] is not None else ""
-    title = ref["product"] or "the top product"
+    if entry is not None:
+        if is_number(entry.get("p_first_sale_without")):
+            tiles.append(render_tile("P(first sale) without sharing", fmt_prob(entry["p_first_sale_without"])))
+        if is_number(entry.get("p_first_sale_with")):
+            tiles.append(render_tile("P(first sale) with sharing", fmt_prob(entry["p_first_sale_with"]), "tile-hero"))
+    if is_number(block.get("extra_buyers")):
+        tiles.append(render_tile("Extra buyers from sharing", fmt_sales(block["extra_buyers"], True)))
+    lines = []
+    if is_number(block.get("r")):
+        lines.append('<p class="ref-r">%s</p>' % esc(r_sentence(block["r"], block.get("r_interval"))))
+    if drop is not None:
+        lines.append('<p class="hop-note">The chain drops off at hop %d.</p>' % drop)
+    assumptions = [a for a in block.get("assumptions") or [] if isinstance(a, str)]
+    notes = ('<details class="al-notes"><summary>Assumptions</summary><ul>%s</ul></details>' % "".join(
+        "<li>%s</li>" % esc(a) for a in assumptions)) if assumptions else ""
     return (
         '<section class="block referral">'
         '<div class="strip"><span>Sharing chain</span><span>%s: who passes it on, hop by hop</span></div>'
-        '<div class="ref-top"><div class="tiles">%s</div>%s</div>'
-        '<div class="hops"><div class="hop hop-head"><span>Hop</span><span>People reached (expected)</span>'
-        '<span class="hop-val">People</span><span class="hop-val">Buyers</span></div>%s</div></section>'
-    ) % (esc(title), "".join(tiles), drop, "".join(rows))
-
+        '<div class="ref-top"><div class="tiles">%s</div><div class="ref-lines">%s</div></div>'
+        '<div class="hops"><div class="hop hop-head"><span>Hop</span>'
+        '<span class="hop-legend"><span class="lg-key k-reach"></span>people reached, p10 to p90 as a line'
+        '<span class="lg-key k-buy"></span>buyers</span>'
+        '<span class="hop-val">People</span><span class="hop-val">Buyers</span></div>%s</div>%s</section>'
+    ) % (esc(top_name or "the top product"), "".join(tiles), "".join(lines), "".join(rows), notes)
 
 
 def render_footer(report, profile=None, screens=5):
@@ -3735,7 +3764,7 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
 .v-reason{flex:1 1 26rem;min-width:0}
 .v-decision{margin:0;font-size:1.3rem;font-weight:600;line-height:1.3}
 .v-happened{margin:.35rem 0 0;font-size:.95rem;color:var(--text-2);line-height:1.35}
-.brief{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"head facts" "text facts";
+.brief{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "text" "facts";
   gap:.2rem 2.6rem;align-items:center;margin-top:1rem;padding:.6rem 1.1rem .65rem;border:1px solid var(--rule);
   background:var(--surface-2);box-shadow:inset 3px 0 0 var(--warn)}
 .brief-head{grid-area:head}
@@ -3743,7 +3772,7 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
 .brief-facts{grid-area:facts}
 .brief-head{font-size:.74rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
 .brief-text{margin:.3rem 0 0;font-size:1.1rem;font-weight:500;line-height:1.35}
-.brief-facts{display:flex;flex-wrap:wrap;gap:.5rem 2.2rem}
+.brief-facts{display:flex;flex-wrap:wrap;gap:.5rem 2.2rem;margin-top:.35rem}
 .brief-facts b{display:block;font-size:1rem;font-weight:600;margin-top:.1rem}
 .al-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:1.2rem 3.2rem;margin-top:1.5rem;align-items:start}
 .al-launch+.al-launch{margin-top:1.4rem}
@@ -3796,19 +3825,35 @@ table.opts{width:100%;border-collapse:collapse}
 /* Sharing chain (referral) */
 .ref-top{display:flex;flex-wrap:wrap;align-items:flex-end;gap:1rem 3.2rem}
 .hop-note{margin:0 0 .3rem;font-size:1.15rem;font-weight:600}
+.ref-lines{flex:1 1 22rem;min-width:0}
+.ref-r{margin:0 0 .35rem;font-size:1.1rem;line-height:1.35}
 .hops{margin-top:1.4rem}
-.hop{display:grid;grid-template-columns:9rem minmax(0,1fr) 6rem 6rem;gap:1rem;align-items:center;padding:.35rem 0;
+.hop{display:grid;grid-template-columns:9rem minmax(0,1fr) 8.5rem 6rem;gap:1rem;align-items:center;padding:.35rem 0;
   border-bottom:1px solid var(--rule)}
+.hop-bars{display:flex;flex-direction:column;gap:3px}
+.hop .hop-track{height:1rem}
+.hop .hop-track-b{height:.45rem}
+.hop-buy{background:var(--text)}
+.hop-range{position:absolute;top:50%;height:2px;margin-top:-1px;background:var(--text)}
+.hop-range::before,.hop-range::after{content:"";position:absolute;top:-.25rem;bottom:-.25rem;width:2px;background:var(--text)}
+.hop-range::before{left:0}.hop-range::after{right:0}
+.hop-band{display:block;font-size:.7rem;color:var(--text-2)}
+.hop-legend{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .45rem;letter-spacing:0;text-transform:none;font-weight:400}
+.lg-key{display:inline-block;width:.75rem;height:.75rem;border-radius:2px;flex:none}
+.lg-key.k-buy{margin-left:1rem}
+.k-reach{background:var(--c1)}
+.k-buy{background:var(--text)}
 .hop-head{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);
   border-bottom:1px solid var(--axis);padding-top:0}
 .hop-n{font-size:1rem;font-weight:600;white-space:nowrap}
-.hop .pair-track{height:1rem}
 .hop-val{text-align:right}
 .hop-after .hop-n,.hop-after .hop-val{color:var(--text-3)}
 .hop-after .hop-reach{background:var(--text-3)}
 .tag-drop{margin-left:.4rem;border-color:var(--warn)}
 
-.present .al-notes{display:none}
+.present .al-notes,.present .referral .al-notes{display:none}
+/* The facts repeat the brief: on stage the brief alone, on one or two lines at full width. */
+.present .brief-facts{display:none}
 .present .after .v-happened{font-size:.9rem}
 .present .v-decision{font-size:1.15rem}
 .present .al-grid{margin-top:1.1rem}
@@ -3836,7 +3881,6 @@ table.opts{width:100%;border-collapse:collapse}
   .present .drivers td.d-why{min-width:9rem}
   .present .drivers tr.wf-final td.d-why{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .present .al-grid{grid-template-columns:minmax(0,1fr)}
-  .present .brief{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "text" "facts"}
 }
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:minmax(0,1fr) !important}
@@ -3845,7 +3889,6 @@ table.opts{width:100%;border-collapse:collapse}
   .caveats{grid-template-columns:minmax(0,1fr)}
   .surf-wrap{grid-template-columns:minmax(0,1fr)}
   .al-grid{grid-template-columns:minmax(0,1fr)}
-  .brief{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "text" "facts"}
 }
 @media print{
   html,html.present{font-size:11px}
