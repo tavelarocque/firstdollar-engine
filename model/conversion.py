@@ -397,14 +397,22 @@ def capped_poisson_mean(rate: ArrayLike, capacity: ArrayLike) -> np.ndarray:
     rate is far above any capacity in use and the answer is min(rate, capacity).
     """
     rate = np.asarray(rate, dtype=float)
+    uniform = np.ndim(capacity) == 0
     capacity = np.broadcast_to(np.asarray(capacity, dtype=float), rate.shape)
     top = int(np.max(capacity)) if capacity.size else 0
     pmf = np.exp(-rate)
     cdf = pmf.copy()
     total = np.zeros_like(rate)
+    term = np.empty_like(rate)
     for k in range(top):
-        total += np.where(k < capacity, 1.0 - cdf, 0.0)
-        pmf = pmf * rate / (k + 1)
+        # One capacity for every draw: k < capacity holds throughout, so no mask (same arithmetic, in place).
+        if uniform:
+            np.subtract(1.0, cdf, out=term)
+            total += term
+        else:
+            total += np.where(k < capacity, 1.0 - cdf, 0.0)
+        pmf *= rate
+        pmf /= k + 1
         cdf += pmf
     return np.where(rate > 700.0, np.minimum(rate, capacity), total)
 

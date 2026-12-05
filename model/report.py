@@ -401,7 +401,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
 
 def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
     """The headline numbers of one simulation run of a product."""
-    p10, median, p90 = np.percentile(sim.revenue, [10, 50, 90])
+    p10, p25, median, p75, p90 = np.percentile(sim.revenue, [10, 25, 50, 75, 90])
     mean_revenue = float(sim.revenue.mean())
     mean_hours = float(sim.hours.mean())
     target = profile.constraints.income_target
@@ -410,6 +410,8 @@ def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> 
             "mean": _money(mean_revenue),
             "median": _money(median),
             "p10": _money(p10),
+            "p25": _money(p25),
+            "p75": _money(p75),
             "p90": _money(p90),
             "std": _money(sim.revenue.std()),
         },

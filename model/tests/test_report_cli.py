@@ -43,7 +43,7 @@ def test_report_is_sorted_by_chance_of_first_sale_and_json_serialisable():
         "revenue_per_creator_hour", "creator_hours", "key_risk", "fan_chart", "conversion", "reach",
     ):
         assert key in ticket
-    assert set(ticket["revenue"]) == {"mean", "median", "p10", "p90", "std"}
+    assert set(ticket["revenue"]) == {"mean", "median", "p10", "p25", "p75", "p90", "std"}
     assert len(ticket["fan_chart"]["day"]) == 31
     assert ticket["fan_chart"]["p50"][-1] == ticket["revenue"]["median"]
     assert report["best_pair"]["products"] == report["pairs"][0]["products"]
@@ -392,3 +392,13 @@ def test_a_40_hour_product_cannot_outrank_a_feasible_12_hour_product_on_a_16_hou
 
     unbound = run_model(profile, ModelConfig(n_draws=4_000, ranking_metric="p_sale", budget_binds=False), seed=11)
     assert unbound["tickets"][0]["name"] == "Big course", "on the metric alone the course would win"
+
+
+@pytest.mark.parametrize("name", ["marcus_banker_bb.json", "zero_audience.json", "tiny_account.json"])
+def test_revenue_quantiles_are_ordered(name):
+    report = run_model(load_profile(EXAMPLES / name), ModelConfig(stability=False, surface=False), seed=42)
+    for ticket in report["tickets"]:
+        for revenue in (ticket["revenue"], (ticket["selection_run"] or {}).get("revenue")):
+            if revenue is None:
+                continue
+            assert revenue["p10"] <= revenue["p25"] <= revenue["median"] <= revenue["p75"] <= revenue["p90"]

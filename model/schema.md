@@ -267,7 +267,7 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `price`, `price_source` | `stan_type_average` or `profile`. |
 | `resimulated` | True for the top 2: their headline figures below come from a fresh, independent re-simulation. |
 | `selection_run` | For re-simulated tickets, the figures from the run that ranked them (same keys as the headline figures). Otherwise null. |
-| `revenue` | `mean`, `median`, `p10`, `p90`, `std` of 30-day revenue in dollars. |
+| `revenue` | `mean`, `median` (the 50th percentile), `p10`, `p25`, `p75`, `p90`, `std` of 30-day revenue in dollars, all from the same draws. |
 | `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. The chance of a sale integrates the Poisson step exactly, so it is steadier than counting draws. |
 | `channels` | Where the expected sales come from: `promo_impressions` (the reach centre), `social_expected_sales` (the posts), `warm_expected_sales` (direct outreach), `warm_share` (null when there are no expected sales). The split is taken before any call cap and the two parts add up to `expected_sales`. With no promo impressions the `sanity` band is not checked. |
 | `outreach_expected_sales` | Expected sales from direct outreach to the warm network's contacts, included in the revenue figures. 0 without a warm network or for an infeasible product. |
