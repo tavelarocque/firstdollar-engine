@@ -58,6 +58,7 @@ SECTION_STAGE = {
     "PORTFOLIO": "Simulation and ranking",
     "THOMPSON SAMPLING": "Simulation and ranking",
     "CALIBRATION POPULATION": "Conversion",
+    "LAUNCH TIMELINE AND SANITY BAND": "Simulation and ranking",
 }
 
 # Name prefixes that belong to a different stage than their section.
@@ -77,11 +78,11 @@ SKIP = {"MODEL_VERSION", "STAN_SOURCE_URL", "CAVEATS", "DEFAULT_CONFIG"}
 STATUS_RULES: List[Tuple[str, str, str]] = [
     ("derived (not an input)", r"\bDERIVED\b|Resulting multipliers", r""),
     ("numerical guard", r"[Nn]umerical guard", r""),
+    ("setting", r"\bSETTING\b", r""),
     ("measured", r"validation/results\.json", r""),
-    ("secondary source", r"\bEXTRAPOLATED\b", r""),
-    ("sourced + assumption", r"\bSOURCED\b(?=.*\bASSUMPTION\b)|\bASSUMPTION\b(?=.*\bSOURCED\b)", r""),
-    ("sourced", r"\bSOURCED\b", r""),
-    ("assumption", r"\bASSUMPTION\b", r""),
+    # SOURCED, EXTRAPOLATED and ASSUMPTION: one status, or all of those
+    # present joined with " + " (see marker_status below).
+    ("MARKERS", r"\b(SOURCED|EXTRAPOLATED|ASSUMPTION)\b", r""),
     # Stan's published figures carry no marker of their own: the module
     # docstring declares the STAN DATA block as published data.
     ("sourced", r"", r"^(STAN_|TIERS$)"),
@@ -104,7 +105,8 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "PRODUCT_TYPE_ALIASES": ("", "Which spellings of a product type are accepted from the interview."),
     # Reach
     "PLANNED_PROMOTIONS": ("", "Posts promoting the product in 30 days; scales reach."),
-    "OVERLAP_DISCOUNT": ("", "Unique share of summed promotion views; scales reach."),
+    "OVERLAP_DISCOUNT": ("Ershov and Mitchell 2025, RAND J. Economics; Fractl 2016; Socialinsider 2022; Penn 2021 (likes on brand sponsorships, a guide only)", "Promo reach factor: views of a post promoting the creator's own product, relative to their normal posts; scales promo impressions."),
+    "OVERLAP_DISCOUNT_RANGE": ("As above", "Range of the promo reach factor in the stability check."),
     "REACH_FOLLOWER_ELASTICITY": (YOUNIVERSE, "Slope b of typical views per post on followers; typical reach and so the conversion prior."),
     "REACH_REF_FOLLOWERS": ("", "Reference size F_ref of the typical-views curve."),
     "REACH_REF_VIEWS_PER_FOLLOWER": ("YouNiverse medians as an upper bound (comment)", "Level of the typical-views curve at F_ref; typical reach and so the conversion prior."),
@@ -183,9 +185,31 @@ CURATED: Dict[str, Tuple[str, str]] = {
     # Budget and hours
     "WEEKS_PER_MONTH": ("", "Hours budget = hours per week x this; meeting capacity."),
     "CALLS_PER_HOUR": ("", "Meeting capacity per available hour."),
-    "BUILD_HOURS": ("", "Hours to build and launch each format; the budget rule and revenue per hour."),
-    "HOURS_PER_SALE": ("", "Delivery hours per sale; the budget rule and revenue per hour."),
+    "DOWNLOAD_HOURS": ("Orbit Media 2026 blogger survey (guide); rule of thumb (template)", "Creation hours for a download, by kind (guide or template); the budget rule and revenue per hour."),
+    "DOWNLOAD_HOURS_RANGE": ("As above", "Range of download hours in the stability check."),
+    "DOWNLOAD_KIND_DEFAULT": ("", "Download kind used when the profile does not say."),
+    "WEBINAR_HOURS_PER_SESSION": ("TwentyThree, State of Webinars 2026", "Creation hours per 60-minute webinar session."),
+    "WEBINAR_HOURS_PER_SESSION_RANGE": ("As above", "Range of webinar hours in the stability check."),
+    "COURSE_HOURS_PER_VIDEO_HOUR": ("One Udemy instructor's time log; Chapman Alliance 2010 survey", "Creation hours per finished hour of course video."),
+    "COURSE_HOURS_PER_VIDEO_HOUR_RANGE": ("As above", "Range of course hours per video hour in the stability check."),
+    "COURSE_VIDEO_HOURS_DEFAULT": ("", "Finished video hours of a mini course when the profile does not say."),
+    "COMMUNITY_SETUP_HOURS": ("Rule of thumb from Skool creator posts; no survey exists", "One-off setup hours for a community or membership."),
+    "COMMUNITY_SETUP_HOURS_RANGE": ("As above", "Range of community setup hours in the stability check."),
+    "COMMUNITY_WEEKLY_HOURS": ("As above", "Ongoing hours a week for a community or membership, counted every week of the window."),
+    "COMMUNITY_WEEKLY_HOURS_RANGE": ("As above", "Range of weekly community hours in the stability check."),
+    "MEETING_PREP_HOURS": ("None cited", "Prep and admin hours per call booking; with the call itself, caps meeting sales at the bookings the hours budget holds."),
+    "AI_ASSISTED": ("", "Switch: the creator uses AI writing tools, which cuts the writing and graphics share of creation hours (off by default; on in the demo)."),
+    "AI_WRITING_CUT": ("Noy and Zhang 2023, Science; ATD 2025 survey; Tucker 2025", "Share of writing and graphics hours saved with AI writing tools (the 30% is an assumption)."),
+    "AI_WRITING_CUT_RANGE": ("As above", "Range of the AI cut in the stability check."),
+    "AI_WRITING_SHARE": ("Tucker 2025 (course: 0.6 x 30% = 18%)", "Writing and graphics share of each format's creation hours, the part the AI cut applies to; live delivery and recording are never cut."),
     # Simulation and ranking
+    "LAUNCH_DAYS": ("", "Length of the launch timeline on each ticket, in days."),
+    "LAUNCH_DAY_SHARES": ("Stan, Ellie case study 2026; Nathan Barry 2013 (day 1)", "Share of a ticket's expected sales on each launch day (front-loaded)."),
+    "LAUNCH_CART_CLOSE": ("", "Switch: close the cart on the last launch day (off by default)."),
+    "LAUNCH_CART_CLOSE_SHARE": ("Duffield-Thomas 2022", "Share of sales a cart close moves into the last two days."),
+    "LAUNCH_CART_CLOSE_SPLIT": ("As above (total); split assumed", "How that share splits between the second-to-last and the closing day."),
+    "SANITY_COLD_TRAFFIC_PER_1000": ("Databox medians; Linktree; Shopify 2026", "Lower reference bound: purchases per 1,000 cold promo impressions; tickets below are flagged."),
+    "SANITY_WARM_EMAIL_PER_1000": ("Nathan Barry (18.6% of a dedicated list bought)", "Upper reference bound: purchases per 1,000 on a warm email list; tickets above are flagged."),
     "N_DRAWS": ("", "Monte Carlo draws per product."),
     "FAN_DAYS": ("", "Launch window length in days."),
     "FAN_DECAY_TAU_DAYS": ("", "How front-loaded sales are over the window (fan chart)."),
@@ -289,13 +313,22 @@ def parse_parameters(path: Path) -> List[Dict[str, Any]]:
     return params
 
 
+MARKER_STATUS = [("SOURCED", "sourced"), ("EXTRAPOLATED", "secondary source"), ("ASSUMPTION", "assumption")]
+
+
+def marker_status(comment: str) -> str:
+    """Every source marker in the comment, in a fixed order, joined with " + "."""
+    found = [label for marker, label in MARKER_STATUS if re.search(r"\b%s\b" % marker, comment)]
+    return " + ".join(found)
+
+
 def classify(p: Dict[str, Any]) -> str:
     for status, comment_re, name_re in STATUS_RULES:
         if comment_re and not re.search(comment_re, p["governing"]):
             continue
         if name_re and not (re.search(name_re, p["name"]) and p["section"] == "STAN DATA"):
             continue
-        return status
+        return marker_status(p["governing"]) if status == "MARKERS" else status
     return STATUS_UNCLEAR
 
 
@@ -334,7 +367,10 @@ def stability_ranges(path: Path, values: Dict[str, Any]) -> Dict[str, str]:
                     const_range = sub.attr.upper()
                     base = sub.attr[: -len("_range")].upper()
                     rng = values.get(const_range)
-                    if rng:
+                    if isinstance(rng, dict):  # one range per key, e.g. per download kind
+                        out[base] = "; ".join("%s %s to %s" % (k, _num(r[0]), _num(r[1])) for k, r in rng.items()) + " (uniform)"
+                        out[const_range] = "used as the range for %s" % base
+                    elif rng:
                         out[base] = "%s to %s (uniform)" % (_num(rng[0]), _num(rng[1]))
                         out[const_range] = "used as the range for %s" % base
     if "dirichlet" in source and "expertise_loading" in source:
@@ -409,9 +445,10 @@ Generated by `python3 docs/make_assumptions.py` from the engine source (engine {
 |---|---|
 | measured | Estimated by this project from public data; the comment points to `validation/`. |
 | sourced | Taken from a published source: marked `SOURCED` (value, range or shape), or a published Stan figure. |
-| sourced + assumption | Marked both: for example a sourced shape applied to a new setting by assumption. |
 | secondary source | Marked `EXTRAPOLATED`: sourced from a study of a different setting. |
+| a + b | The comment carries more than one of `SOURCED`, `EXTRAPOLATED` and `ASSUMPTION`, for example a sourced day-1 share with the rest of the curve assumed. All of them are listed. |
 | assumption | Marked `ASSUMPTION`: our own choice. Many cite sources that informed it; those appear in the source column. |
+| setting | Marked `SETTING`: a switch or run setting, not a belief about the world. |
 | derived (not an input) | Computed from other parameters; shown for reference. |
 | numerical guard | A bound that keeps the maths well-defined, not a modelling belief. |
 | status unclear | The comment carries none of these markers. |
@@ -471,6 +508,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     text, unclear, uncurated = build(values)
     if uncurated:
         print("No curated source or effect text yet (fell back to the comment): " + ", ".join(uncurated), file=sys.stderr)
+    stale = sorted(set(CURATED) - {p["name"] for p in parse_parameters(PRIORS)})
+    if stale:
+        print("Curated text for parameters no longer in priors.py (remove from CURATED): " + ", ".join(stale), file=sys.stderr)
     if args.check:
         current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
         if current != text:
