@@ -22,12 +22,19 @@ from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
     metric_value,
-    resimulate_winners,
+    rank_shown,
     resolve_seed,
     simulate_profile,
 )
 
 MAX_PAIRS_IN_REPORT = 10
+
+RANKING_RULE = (
+    "Within each budget group, chance of a first sale, highest first. When a product's chance is within "
+    "the near-tie band (2 points) of the product directly above it, the one with the higher expected "
+    "revenue goes above. Ranked on the figures each ticket shows: the fresh re-simulation for the top "
+    "products, the selection run for the rest."
+)
 
 PRIOR_ONLY_NOTE = (
     "No sales history: conversion is prior-only until the first launch. It rests on "
@@ -659,7 +666,7 @@ def _winners_curse(
     return {
         "reference": "Smith and Winkler (2006), The Optimizer's Curse, Management Science 52(3)",
         "method": "top products re-simulated on an independent random stream after ranking",
-        "resimulated": list(fresh.keys()),
+        "resimulated": [sim.product.name for sim in sims if sim.product.name in fresh],
         "winner": selected.product.name,
         "metric": metric,
         "selection_estimate": _rate(before),
@@ -700,11 +707,16 @@ def build_report(
 ) -> Dict[str, Any]:
     """Assemble the full output document: tickets, pairs, assumptions, summary.
 
-    ``sims`` is the ranked selection run. ``fresh`` holds the confirmation run
-    of the winners, keyed by product name; their tickets show the fresh
-    figures and keep the selection-run figures under ``selection_run``.
+    ``sims`` is the selection run in the final order (``rank_shown``: ranked
+    on the figures the tickets show). ``fresh`` holds the confirmation run of
+    the winners, keyed by product name; their tickets show the fresh figures
+    and keep the selection-run figures under ``selection_run``.
     """
     fresh = fresh or {}
+    if stability is not None and stability.get("runs") and sims:
+        stability = dict(stability)
+        stability["shown_top"] = sims[0].product.name
+        stability["base_top_is_shown_top"] = stability["base_top"] == sims[0].product.name
     tickets = []
     for i, sim in enumerate(sims):
         confirmed = fresh.get(sim.product.name)
@@ -736,10 +748,11 @@ def build_report(
         "ranking_metric": config.ranking_metric,
         "ranking_near_tie": config.ranking_near_tie if config.ranking_metric == "p_sale" else None,
         "budget_binds": config.budget_binds,
-        "ranking_tie_break": "ev within the near-tie band, then ev_per_hour"
+        "ranking_rule": RANKING_RULE if config.ranking_metric == "p_sale" else None,
+        "ranking_tie_break": "ev within the near-tie band of the product directly above, then ev_per_hour"
         if config.ranking_metric == "p_sale"
         else "ev_per_hour",
-        "rank_basis": "selection_run",
+        "rank_basis": "shown_figures",
         "creator": profile.creator,
         "audience": {
             "platform": profile.audience.platform,
@@ -882,8 +895,8 @@ def format_summary(report: Dict[str, Any]) -> str:
         % (
             "fit to the hours budget, then " if report.get("budget_binds") else "",
             RANKING_LABELS[report["ranking_metric"]],
-            "within %g points the higher expected revenue goes first"
-            % (100 * report["ranking_near_tie"])
+            "when a product is within %g points of the one directly above it, the higher expected revenue "
+            "goes first; ranked on the figures shown" % (100 * report["ranking_near_tie"])
             if report.get("ranking_near_tie")
             else "ties broken by revenue per creator-hour",
         ),
@@ -999,7 +1012,7 @@ def format_summary(report: Dict[str, Any]) -> str:
                 "    Its expected revenue went from %s to %s."
                 % ("${:,.2f}".format(revenue["selection"]), "${:,.2f}".format(revenue["resimulated"]))
             )
-        lines.append("    Ranks are from the selection run; re-simulated tickets show the fresh figures.")
+        lines.append("    Re-simulated tickets show the fresh figures, and the ranking uses the figures shown.")
         lines.append("")
 
     pair = report.get("best_pair")
@@ -1037,6 +1050,11 @@ def format_summary(report: Dict[str, Any]) -> str:
             "  #1 (%s) stays #1 in %.0f%% of runs; mean Kendall tau of the full ranking %.2f."
             % (stability["base_top"], 100 * stability["p_top_unchanged"], stability["mean_kendall_tau"])
         )
+        if not stability.get("base_top_is_shown_top", True):
+            lines.append(
+                "  The check reranks the selection run, where #1 is %s; on the fresh figures shown, %s is #1."
+                % (stability["base_top"], stability["shown_top"])
+            )
         most = stability["most_flipping_parameter"]
         if most:
             lines.append(
@@ -1077,8 +1095,9 @@ def run_model(
     summary under ``calibration`` (the CLI's JSON output always does).
 
     Tickets are ordered by ``config.ranking_metric`` (default: chance of at
-    least one sale, where products within 2 points of the leader are ordered
-    by expected revenue). Pass a seed
+    least one sale; a product within 2 points of the one directly above it
+    and with a higher expected revenue goes above it), on the figures the
+    tickets show (``rank_shown``). Pass a seed
     for reproducible output; without one a random seed is chosen and recorded
     in the report so the run can be repeated.
     """
@@ -1093,10 +1112,10 @@ def run_model(
             % (config.reach_source, ", ".join(priors.REACH_SOURCES))
         )
     seed = resolve_seed(seed)
-    sims = simulate_profile(profile, config, seed)
-    fresh = resimulate_winners(profile, sims, config, seed)
-    pairs = rank_pairs(sims, config)
-    stability = rank_stability(profile, sims, config, seed) if config.stability else None
+    selection = simulate_profile(profile, config, seed)
+    sims, fresh = rank_shown(profile, selection, config, seed)
+    pairs = rank_pairs(selection, config)
+    stability = rank_stability(profile, selection, config, seed) if config.stability else None
     report = build_report(profile, sims, pairs, config, seed, fresh, stability)
     if include_calibration:
         report["calibration"] = calibration_summary(config)

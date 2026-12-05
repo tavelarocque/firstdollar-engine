@@ -795,11 +795,13 @@ FAN_DECAY_TAU_DAYS: float = 10.0
 RANKING_METRICS: Tuple[str, ...] = ("p_sale", "ev", "ev_per_hour", "sharpe")
 RANKING_METRIC: str = "p_sale"
 
-# ASSUMPTION: near-tie guard for the "p_sale" ranking. Products whose chance
-# of a first sale is within this distance of the leader (0.02 = 2 points) count
-# as tied with it and are ordered by expected revenue instead. A 2-point edge
-# in the chance of a sale is inside what the inputs can resolve, and without
-# the guard it would let a much cheaper, much less valuable product win.
+# ASSUMPTION: near-tie guard for the "p_sale" ranking, checked between each
+# product and the one directly above it. When their chances of a first sale
+# are within this distance (0.02 = 2 points), the one with the higher expected
+# revenue goes above. A 2-point edge in the chance of a sale is inside what
+# the inputs can resolve, and without the guard it would let a much cheaper,
+# much less valuable product win. The ranking compares the figures the
+# tickets show, so the order can be checked on screen.
 RANKING_NEAR_TIE: float = 0.02
 
 # The hours budget binds. Products whose expected creator-hours fit the budget

@@ -365,20 +365,82 @@ def metric_value(sim: ProductSimulation, metric: str) -> float:
     )
 
 
+def shown_chance(p_sale: float) -> int:
+    """Chance of a first sale as the report shows it, in hundredths of a point.
+
+    The ticket shows the chance rounded to 4 decimals (0.6565 is 65.65%); the
+    ranking compares exactly those figures, so the order can be checked
+    against the numbers on screen.
+    """
+    return int(round(round(float(p_sale), 4) * 10_000))
+
+
+def shown_revenue(expected_revenue: float) -> int:
+    """Expected revenue as the report shows it, in cents."""
+    return int(round(round(float(expected_revenue), 2) * 100))
+
+
+def near_tie_units(config: ModelConfig = DEFAULT_CONFIG) -> int:
+    """The near-tie band in the units of ``shown_chance`` (2 points is 200)."""
+    return int(round(float(config.ranking_near_tie) * 10_000))
+
+
+def order_breaks_rule(
+    above: Tuple[float, float], below: Tuple[float, float], config: ModelConfig = DEFAULT_CONFIG
+) -> Optional[str]:
+    """Why ``below`` should not sit directly under ``above``, or None if the order is right.
+
+    Each side is (chance of a first sale, expected revenue) as shown. The rule
+    for the default metric: chance of a first sale, highest first; when a
+    product's chance is within ``ranking_near_tie`` (2 points) of the product
+    directly above it, the one with the higher expected revenue goes above.
+    """
+    band = near_tie_units(config)
+    p_above, p_below = shown_chance(above[0]), shown_chance(below[0])
+    if p_below - p_above > band:
+        return "the product below has a chance of a sale more than the near-tie band higher"
+    if abs(p_above - p_below) <= band and shown_revenue(below[1]) > shown_revenue(above[1]):
+        return "within the near-tie band, but the product below has the higher expected revenue"
+    return None
+
+
 def _rank_by_metric(sims: List[ProductSimulation], config: ModelConfig) -> List[ProductSimulation]:
-    """Order one group of feasible products by the ranking metric, best first."""
+    """Order one group of feasible products by the ranking metric, best first.
+
+    For the chance of a first sale: sort by the chance as shown, then insert
+    each product from the bottom and move it up past the product directly
+    above while its chance is within the near-tie band of that product's and
+    its expected revenue (as shown) is higher. Every product in the list
+    either beats its upper neighbour on that test or the list stops it, so no
+    two adjacent products break ``order_breaks_rule``.
+    """
     metric = config.ranking_metric
     if metric != "p_sale":
         return sorted(sims, key=lambda s: (-metric_value(s, metric), -s.revenue_per_hour, s.product.name))
-    remaining = sorted(sims, key=lambda s: (-s.p_sale, -s.revenue_per_hour, s.product.name))
-    ranked: List[ProductSimulation] = []
-    while remaining:
-        threshold = remaining[0].p_sale - config.ranking_near_tie
-        group = [s for s in remaining if s.p_sale >= threshold]
-        remaining = [s for s in remaining if s.p_sale < threshold]
-        group.sort(key=lambda s: (-s.expected_revenue, -s.revenue_per_hour, s.product.name))
-        ranked.extend(group)
-    return ranked
+    band = near_tie_units(config)
+    keyed = [
+        (shown_chance(s.p_sale), shown_revenue(s.expected_revenue), s.revenue_per_hour, s.product.name, s)
+        for s in sims
+    ]
+    keyed.sort(key=lambda k: (-k[0], -k[1], -k[2], k[3]))
+    ranked: List[Tuple[int, int, float, str, ProductSimulation]] = []
+    for item in keyed:
+        position = len(ranked)
+        while position > 0:
+            above = ranked[position - 1]
+            within = abs(above[0] - item[0]) <= band
+            # Higher shown revenue wins; then revenue per creator-hour; then the name.
+            better = (item[1], item[2], _reverse_name(item[3])) > (above[1], above[2], _reverse_name(above[3]))
+            if not (within and better):
+                break
+            position -= 1
+        ranked.insert(position, item)
+    return [k[-1] for k in ranked]
+
+
+def _reverse_name(name: str) -> Tuple[int, ...]:
+    """A key that sorts names in reverse, so the earlier name counts as larger."""
+    return tuple(-ord(c) for c in name) + (1,)
 
 
 def rank_simulations(
@@ -390,11 +452,13 @@ def rank_simulations(
     ``config.budget_binds``), then products that are over it, then infeasible
     products. Inside each group the metric decides.
 
-    For the default metric (chance of a first sale) there is a near-tie guard:
-    take the best remaining product, group with it every product whose chance
-    is within ``ranking_near_tie`` (2 points) of it, and order that group by
-    expected revenue. Then repeat with what is left. So a small edge in the
-    chance of a sale cannot outrank a much larger expected revenue.
+    For the default metric (chance of a first sale) there is a near-tie guard,
+    checked between each product and the one directly above it: chance of a
+    first sale, highest first, except that a product whose chance is within
+    ``ranking_near_tie`` (2 points) of the product above and whose expected
+    revenue is higher goes above it (``order_breaks_rule``). So a small edge
+    in the chance of a sale cannot outrank a much larger expected revenue.
+    The comparison uses the figures as the ticket shows them.
 
     Remaining ties are broken by expected revenue per creator-hour.
     """
@@ -433,6 +497,41 @@ def resimulate_winners(
         )
         for sim in winners
     }
+
+
+def rank_shown(
+    profile: Profile,
+    ranked: List[ProductSimulation],
+    config: ModelConfig = DEFAULT_CONFIG,
+    seed: Optional[int] = None,
+) -> Tuple[List[ProductSimulation], Dict[str, ProductSimulation]]:
+    """The final order, ranked on the figures the tickets show.
+
+    The winners of the selection run are re-simulated (``resimulate_winners``)
+    and their tickets show the fresh figures. The products are then ranked
+    again, with the same rule, on the figures shown: fresh for re-simulated
+    products, the selection run for the rest. If a product that was not
+    re-simulated reaches the top ``resimulate_top_n`` feasible places, it is
+    re-simulated too and the ranking repeats, so the top places always show
+    fresh figures.
+
+    Returns the selection-run simulations in the final order, and the fresh
+    simulations keyed by product name.
+    """
+    seed = resolve_seed(seed)
+    fresh = resimulate_winners(profile, ranked, config, seed)
+    by_name = {sim.product.name: sim for sim in ranked}
+    top_n = max(int(config.resimulate_top_n), 0)
+    while True:
+        shown = rank_simulations([fresh.get(sim.product.name, sim) for sim in ranked], config)
+        missing = [sim for sim in shown if sim.feasible][:top_n]
+        missing = [sim for sim in missing if sim.product.name not in fresh]
+        if not missing:
+            return [by_name[sim.product.name] for sim in shown], fresh
+        for sim in missing:
+            fresh[sim.product.name] = simulate_product(
+                profile, sim.product, config, seed, run=CONFIRMATION_RUN, outreach_scale=sim.outreach_scale
+            )
 
 
 def simulate_profile(

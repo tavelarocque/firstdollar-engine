@@ -17,9 +17,9 @@ from .helpers import EXAMPLES, make_profile, product
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 
 
-def selection(ticket):
-    """The numbers a ticket was ranked on (the selection run)."""
-    return ticket["selection_run"] if ticket["resimulated"] else ticket
+def ranked_on(ticket):
+    """The numbers a ticket was ranked on: the figures it shows."""
+    return ticket
 
 TYPES = ["download", "course", "meeting", "membership", "webinar", "community"]
 
@@ -32,7 +32,7 @@ def test_report_is_sorted_by_chance_of_first_sale_and_json_serialisable():
     budget = [t["within_time_budget"] for t in report["tickets"]]
     assert budget == sorted(budget, reverse=True), "products that fit the hours budget come first"
     for group in (True, False):
-        chances = [selection(t)["p_at_least_one_sale"] for t in report["tickets"] if t["within_time_budget"] is group]
+        chances = [ranked_on(t)["p_at_least_one_sale"] for t in report["tickets"] if t["within_time_budget"] is group]
         assert all(a >= b - 0.02 for a, b in zip(chances, chances[1:])), "ordered, up to the near-tie band"
         assert not chances or chances[0] >= max(chances) - 0.02
     assert [ticket["rank"] for ticket in report["tickets"]] == [1, 2, 3, 4, 5]
@@ -182,7 +182,7 @@ def ranking_profile():
 def test_ranking_metric_switch_orders_tickets_by_that_metric(metric, ticket_value):
     report = run_model(ranking_profile(), ModelConfig(ranking_metric=metric), seed=3)
     assert report["ranking_metric"] == metric
-    values = [ticket_value(selection(ticket)) for ticket in report["tickets"]]
+    values = [ticket_value(ranked_on(ticket)) for ticket in report["tickets"]]
     assert values == sorted(values, reverse=True)
     for ticket in report["tickets"]:
         assert {"mean", "median", "p10", "p90"} <= set(ticket["revenue"])
@@ -193,6 +193,8 @@ def test_switching_the_metric_changes_the_winner_but_not_the_numbers():
     by_value = run_model(ranking_profile(), ModelConfig(ranking_metric="ev"), seed=3)
     assert by_value["tickets"][0]["name"] == "Call"
     assert by_chance["tickets"][0]["name"] != "Call"
+    # The selection run does not depend on the metric (which products get re-simulated does).
+    selection = lambda t: t["selection_run"] if t["resimulated"] else t
     numbers = lambda report: {t["name"]: selection(t)["revenue"] for t in report["tickets"]}
     assert numbers(by_chance) == numbers(by_value)
 
@@ -242,7 +244,7 @@ def test_cli_rank_by_flag(capsys):
     document = json.loads(capsys.readouterr().out)
     assert document["ranking_metric"] == "ev"
     for group in (True, False):
-        means = [selection(t)["revenue"]["mean"] for t in document["tickets"] if t["within_time_budget"] is group]
+        means = [ranked_on(t)["revenue"]["mean"] for t in document["tickets"] if t["within_time_budget"] is group]
         assert means == sorted(means, reverse=True), "by expected revenue inside each budget group"
 
 
@@ -360,7 +362,7 @@ def test_close_call_example_is_a_near_tie_at_the_top():
     # binding it ranks after every product that fits. The near tie is about the
     # metric alone, so this test switches the budget rule off.
     report = run_model(load_profile(EXAMPLES / "tiny_account_close.json"), ModelConfig(budget_binds=False), seed=42)
-    first, second = (selection(t)["p_at_least_one_sale"] for t in report["tickets"][:2])
+    first, second = (ranked_on(t)["p_at_least_one_sale"] for t in report["tickets"][:2])
     assert abs(first - second) < 0.01
     assert {t["name"] for t in report["tickets"][:2]} == {"Night Shift Money Reset", "Night Shift Circle"}
 
