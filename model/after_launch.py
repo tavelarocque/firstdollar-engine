@@ -189,9 +189,11 @@ def after_launch(
         after_mean = (alpha0 + evidence[1]) / (alpha0 + beta0 + evidence[0])
         return outreach_scale * after_mean / before if before > 0 else outreach_scale
 
-    def resimulate(product: CandidateProduct, evidence: Tuple[float, float], outreach_scale: float) -> ProductSimulation:
+    def resimulate(
+        product: CandidateProduct, evidence: Tuple[float, float], outreach_scale: float, within: Optional[Profile] = None
+    ) -> ProductSimulation:
         return simulate_product(
-            after,
+            after if within is None else within,
             product,
             config,
             seed,
@@ -294,6 +296,13 @@ def after_launch(
                 observed, chance, switch_to, _pct(best_alternative.p_sale), _hours(remaining), r.product,
                 _pct(kept_sim.p_sale))
 
+    pivot_brief = None
+    if verdict == "pivot":
+        pivot_brief = _pivot_brief(
+            after, sims, config, kept, remaining,
+            lambda product, predicted: evidence_for(product, predicted, None), updated_scale, resimulate,
+        )
+
     return {
         "launched": launched_out,
         "continue": kept_row,
@@ -302,6 +311,7 @@ def after_launch(
         "verdict": verdict,
         "switch_to": switch_to,
         "reason": reason,
+        "pivot_brief": pivot_brief,
         "creator_share": rho,
         "min_weight": float(config.after_launch_min_weight),
         "assumptions": [
@@ -316,3 +326,92 @@ def after_launch(
         ],
     }
 
+
+
+IDEA_NAME = "New download idea"
+
+
+def _main_segment(profile: Profile) -> str:
+    """The audience segment with the largest share, or the whole audience without segments."""
+    segments = profile.audience.segments
+    if not segments:
+        return "all segments"
+    return max(segments, key=lambda seg: seg.share).name
+
+
+def _pivot_brief(after, sims, config, flopped, remaining, evidence_for, updated_scale, resimulate) -> Dict[str, Any]:
+    """What the next idea needs: hours, a price ceiling for a 50% chance, and what to change.
+
+    The price ceiling is for a new download with the candidates' average fit,
+    aimed at the main segment, scored under the revised beliefs exactly as an
+    alternative is: the pooled launch evidence, the narrowed creator spread,
+    and direct outreach at its scale. Bisection on log price over the
+    surface's price clamp; one product name, so every price shares draws.
+    """
+    segment = _main_segment(after)
+    fit = float(np.mean([c.fit_score for c in after.candidates]))
+    pool = [s for s in sims if s.feasible and s.within_budget] if config.budget_binds else [s for s in sims if s.feasible]
+    pool = pool or [s for s in sims if s.feasible]
+
+    def multiplier(sim: ProductSimulation) -> float:
+        return sim.posterior.mean / (sim.posterior.base_conversion * sim.posterior.price_factor)
+
+    average = float(np.mean([multiplier(s) for s in pool])) if pool else 0.0
+    profile = replace(after, candidates=list(after.candidates) + [
+        CandidateProduct(name=IDEA_NAME, type="download", target_segment=segment, thesis="", fit_score=fit)
+    ])
+
+    def chance(price: float) -> float:
+        idea = replace(profile.candidates[-1], price=float(price))
+        prior = simulate_product(profile, idea, replace(config, n_draws=64), 0, run=AFTER_LAUNCH_RUN).posterior
+        evidence = evidence_for(IDEA_NAME, prior.mean)
+        base_scale = multiplier_of(prior) / average if average > 0 else 0.0
+        scale = updated_scale(base_scale, prior.alpha, prior.beta, evidence)
+        return resimulate_in(profile, idea, evidence, scale).p_sale
+
+    def multiplier_of(posterior) -> float:
+        return posterior.mean / (posterior.base_conversion * posterior.price_factor)
+
+    def resimulate_in(profile_with_idea, idea, evidence, scale):
+        return resimulate(idea, evidence, scale, profile_with_idea)
+
+    low, high = (float(v) for v in config.surface_price_clamp)
+    if chance(low) < 0.5:
+        ceiling = None
+    elif chance(high) >= 0.5:
+        ceiling = high
+    else:
+        lo, hi = np.log(low), np.log(high)
+        while np.exp(hi) - np.exp(lo) > 0.5:
+            mid = (lo + hi) / 2.0
+            if chance(float(np.exp(mid))) >= 0.5:
+                lo = mid
+            else:
+                hi = mid
+        ceiling = float(np.floor(np.exp(lo)))
+    product = flopped.product
+    differ = {
+        "type": product.type,
+        "price": round(flopped.price, 2),
+        "target_segment": product.target_segment,
+        "rule": "change at least one",
+    }
+    if remaining <= 0:
+        hours_text = "no build hours are left this month, so wait for next month or reuse what you have"
+    else:
+        hours_text = "under %s hours" % _hours(remaining)
+    if ceiling is None:
+        price_text = "no new download reaches a 50%% chance of a first sale even at $%s" % _count(low)
+    elif ceiling >= high:
+        price_text = "at any price up to $%s (price is not what holds it back)" % _count(high)
+    else:
+        price_text = "priced at $%s or less" % _count(ceiling)
+    brief = "Next idea: %s, %s, and change the format, price or audience from %s." % (
+        hours_text, price_text, product.name)
+    return {
+        "remaining_hours": round(remaining, 2),
+        "max_price_for_50pct": ceiling,
+        "idea": {"type": "download", "fit_score": round(fit, 4), "target_segment": segment},
+        "must_differ_from": differ,
+        "brief": brief,
+    }

@@ -10,7 +10,8 @@ in NESTED against its TypeScript type, key by key:
 
 Marcus covers the full output; zero_audience covers the warm-only case, where
 the sanity rate is null; tiny_account covers a profile without a warm network;
-marcus_after_launch_flop covers the after_launch block.
+marcus_after_launch_flop covers the after_launch block, and with 5 hours a
+week its pivot_brief.
 Standard library only.
 
     .venv/bin/python -m pytest api/tests/test_model_result_types.py
@@ -28,6 +29,15 @@ from api import server as api_server
 REPO = Path(__file__).resolve().parents[2]
 TYPES = REPO / "api" / "model_result.ts"
 EXAMPLES = ("marcus_banker_bb.json", "zero_audience.json", "tiny_account.json", "marcus_after_launch_flop.json")
+# Built from an example in memory: (base example, change to the profile). The
+# flop with 5 hours a week pivots without --ai-assisted (the API default), so
+# it reaches pivot_brief.
+DERIVED = {
+    "marcus_after_launch_flop.json, 5 h a week": (
+        "marcus_after_launch_flop.json",
+        lambda profile: profile["constraints"].update(hours_per_week=5),
+    ),
+}
 
 # Where each checked type sits in the response. "[]" means every item of a
 # list. A block that is null in a run is skipped there; whether it may be
@@ -61,6 +71,9 @@ NESTED = {
     "after_launch.launched[].posterior": "AfterLaunchPosterior",
     "after_launch.continue": "AfterLaunchOption",
     "after_launch.alternatives[]": "AfterLaunchOption",
+    "after_launch.pivot_brief": "PivotBrief",
+    "after_launch.pivot_brief.idea": "PivotBriefIdea",
+    "after_launch.pivot_brief.must_differ_from": "PivotBriefDiffer",
     "surface": "Surface",
     "surface.x": "SurfaceAxis",
     "surface.y": "SurfaceAxis",
@@ -125,8 +138,12 @@ def run_examples():
     out = {}
     try:
         url = "http://127.0.0.1:%d/run?seed=42" % server.server_address[1]
-        for name in EXAMPLES:
-            body = (REPO / "model" / "examples" / name).read_bytes()
+        bodies = [(name, (REPO / "model" / "examples" / name).read_bytes()) for name in EXAMPLES]
+        for name, (base, change) in DERIVED.items():
+            profile = json.loads((REPO / "model" / "examples" / base).read_text(encoding="utf-8"))
+            change(profile)
+            bodies.append((name, json.dumps(profile).encode("utf-8")))
+        for name, body in bodies:
             req = urllib.request.Request(url, data=body, method="POST")
             req.add_header("Content-Type", "application/json")
             with urllib.request.urlopen(req, timeout=180) as resp:

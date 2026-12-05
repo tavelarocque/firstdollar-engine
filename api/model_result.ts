@@ -995,12 +995,48 @@ export type AfterLaunch = {
   switch_to: string | null;
   /** One plain-English line with the numbers, for display. */
   reason: string;
+  /** What the next idea needs; null unless the verdict is pivot. */
+  pivot_brief: PivotBrief | null;
   /** Share of a launch's evidence attributed to the creator (rho). */
   creator_share: number;
   /** Weight on the observed data below which the verdict is too_early. */
   min_weight: number;
   /** Notes on the pooling share, the hours budget and direct outreach. */
   assumptions: string[];
+};
+
+/** The brief for the next idea after a pivot. */
+export type PivotBrief = {
+  /** Build hours left this month (same as after_launch.remaining_hours). */
+  remaining_hours: number;
+  /** Highest price at which a new download with average fit, for the main segment, keeps P(first sale in 30 days) >= 0.5 under the revised beliefs; capped at 500 (the top of the range searched); null if none reaches 0.5 even at $5. */
+  max_price_for_50pct: number | null;
+  /** The hypothetical idea that price was found for. */
+  idea: PivotBriefIdea;
+  /** The flopped product: the next idea should change at least one of these. */
+  must_differ_from: PivotBriefDiffer;
+  /** One plain-English line, for display. */
+  brief: string;
+};
+
+export type PivotBriefIdea = {
+  /** Always "download". */
+  type: string;
+  /** The candidates' average fit score. */
+  fit_score: number;
+  /** The audience segment with the largest share ("all segments" without segments). */
+  target_segment: string;
+};
+
+export type PivotBriefDiffer = {
+  /** The flopped product's format. */
+  type: string;
+  /** Its price. */
+  price: number;
+  /** Its target segment. */
+  target_segment: string;
+  /** Always "change at least one". */
+  rule: string;
 };
 
 export type AfterLaunchLaunched = {

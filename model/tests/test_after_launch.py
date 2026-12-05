@@ -135,3 +135,79 @@ def test_block_is_json_and_names_its_assumptions():
     assert block["creator_share"] == 0.45 and block["min_weight"] == 0.25
     assert len(block["assumptions"]) == 3
     assert "AFTER LAUNCH: PIVOT" in report["summary"]
+
+
+def test_pivot_brief_only_on_a_pivot():
+    flop = run_model(load_profile(FLOP), DEMO, seed=42)["after_launch"]
+    brief = flop["pivot_brief"]
+    assert brief["remaining_hours"] == flop["remaining_hours"] == 7.6
+    assert brief["must_differ_from"] == {
+        "type": "download",
+        "price": 39.0,
+        "target_segment": "Busy professionals who want to stay fit",
+        "rule": "change at least one",
+    }
+    assert brief["idea"]["type"] == "download" and brief["idea"]["target_segment"] == "Busy professionals who want to stay fit"
+    assert brief["brief"].startswith("Next idea: under 7.6 hours, ")
+    assert brief["brief"].endswith("change the format, price or audience from The 4-Hour Banker Program.")
+    # Marcus's reach and warm network keep even a $500 download above 50%: the ceiling is the top of the range.
+    assert brief["max_price_for_50pct"] == 500.0 and "at any price up to $500" in brief["brief"]
+    assert run_model(load_profile(GOOD), DEMO, seed=42)["after_launch"]["pivot_brief"] is None
+    tiny = marcus_with([{"product": BANKER, "days": 3, "views": 200, "sales": 1}])
+    assert run_model(tiny, FAST, seed=42)["after_launch"]["pivot_brief"] is None
+
+
+def smaller_marcus_flop(reach_scale, views_scale=1.0):
+    """Marcus with his post views scaled down and no warm network, after a flop on the predicted impressions."""
+    raw = json.loads(MARCUS.read_text())
+    raw.pop("warm_network", None)
+    audience = raw["audience"]
+    if audience.get("avg_views_per_post"):
+        audience["avg_views_per_post"] *= reach_scale
+    for post in audience.get("posts") or []:
+        if post.get("views"):
+            post["views"] *= reach_scale
+    ticket = next(t for t in run_model(parse_profile(raw), DEMO, seed=42)["tickets"] if t["name"] == BANKER)
+    views = round(ticket["channels"]["promo_impressions"] * views_scale)
+    raw["launch_results"] = [{"product": BANKER, "days": 7, "views": views, "sales": 0}]
+    return run_model(parse_profile(raw), DEMO, seed=42)["after_launch"]
+
+
+def test_price_ceiling_inside_the_range_and_none_when_out_of_reach():
+    block = smaller_marcus_flop(0.5)
+    assert block["verdict"] == "pivot"
+    ceiling = block["pivot_brief"]["max_price_for_50pct"]
+    assert 5 < ceiling < 500 and ceiling == int(ceiling)
+    assert ("priced at $%d or less" % ceiling) in block["pivot_brief"]["brief"]
+    # A deeper flop (twice the views, still no sales) can only lower the ceiling.
+    deeper = smaller_marcus_flop(0.5, views_scale=2.0)["pivot_brief"]["max_price_for_50pct"]
+    assert deeper is None or deeper <= ceiling
+    none = smaller_marcus_flop(0.2)["pivot_brief"]
+    assert none["max_price_for_50pct"] is None and "even at $5" in none["brief"]
+
+
+def test_a_candidate_added_after_launch_is_scored_with_the_revised_creator_rate():
+    new = {"name": "Banker Meal Plan", "type": "download", "price": 29, "target_segment": "Busy professionals who want to stay fit",
+           "fit_score": 0.6}
+
+    def run(sales, config):
+        raw = json.loads(FLOP.read_text())
+        raw["candidate_products"].append(new)
+        raw["launch_results"][0]["sales"] = sales
+        report = run_model(parse_profile(raw), config, seed=42)
+        row = next(r for r in report["after_launch"]["alternatives"] if r["product"] == new["name"])
+        ticket = next(t for t in report["tickets"] if t["name"] == new["name"])
+        launched = report["after_launch"]["launched"][0]
+        return row, ticket, launched
+
+    unpooled = replace(DEMO, after_launch_creator_share=0.0)
+    for sales, direction in ((0, -1), (35, 1)):
+        row, ticket, launched = run(sales, DEMO)
+        # Evidence: rho x sales on rho x views x p_launched / p_new.
+        p_new = ticket["conversion"]["posterior_mean"]
+        assert row["evidence_sales"] == pytest.approx(0.45 * sales, abs=1e-3)
+        assert row["evidence_views"] == pytest.approx(0.45 * 52_378 * launched["predicted_rate"] / p_new, rel=2e-3)
+        # Against the same run with no pooling, expected sales move with the launch.
+        alone, _, _ = run(sales, unpooled)
+        assert alone["evidence_views"] == 0 and alone["evidence_sales"] == 0
+        assert direction * (row["expected_sales"] - alone["expected_sales"]) > 0
