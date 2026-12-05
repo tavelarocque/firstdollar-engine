@@ -2843,6 +2843,322 @@ def render_surface(report):
 # Rendering: footer and page
 # --------------------------------------------------------------------------
 
+# ---------------------------------------------------------------- after launch
+
+VERDICTS = {
+    "keep": ("Keep", "v-keep"),
+    "pivot": ("Pivot", "v-pivot"),
+    "too_early": ("Too early", "v-early"),
+}
+AFTER_ALTS_SHOWN = 4
+
+
+def valid_after_launch(report):
+    """The engine's after_launch block when it can be drawn, else None (the screen is then left out)."""
+    block = report.get("after_launch")
+    if not isinstance(block, dict):
+        return None
+    if block.get("verdict") not in VERDICTS:
+        return None
+    if not isinstance(block.get("launched"), list) or not block["launched"]:
+        return None
+    return block
+
+
+def split_reason(text):
+    """(what happened, what to do): the decision sentence starts with Keep going, Switching or Too early."""
+    text = (text or "").strip()
+    found = re.search(r"(?:^|(?<=[.!?])\s+)((?:Keep going|Switching|Too early)\b.*)$", text, re.S)
+    if not found:
+        return "", text
+    return text[:found.start(1)].strip(), found.group(1).strip()
+
+
+def _pair_rows(rows, top):
+    """Horizontal paired bars: rows of (label, value, text, class), one shared scale from 0 to top."""
+    out = []
+    for label, value, text, cls in rows:
+        width = 0.0 if not is_number(value) or top <= 0 else max(0.0, min(100.0, 100.0 * value / top))
+        out.append(
+            '<div class="pair-row %s" data-tip="%s: %s"><span class="pair-label">%s</span>'
+            '<span class="pair-track"><span class="pair-fill" style="width:%.2f%%"></span></span>'
+            '<span class="pair-val num">%s</span></div>' % (cls, esc(label), esc(text), esc(label), width, esc(text)))
+    return "".join(out)
+
+
+def render_launch_result(item):
+    """One launched product: predicted vs observed sales, then the posterior rate against the prediction."""
+    observed = item.get("observed") or {}
+    name = item.get("product") or "Launched product"
+    predicted_sales = observed.get("expected_sales")
+    sales = observed.get("sales")
+    groups = []
+    top = max([v for v in (predicted_sales, sales) if is_number(v)] or [0.0])
+    days = observed.get("days")
+    views = observed.get("views")
+    head = "%s views over %s days" % (fmt_count(views), fmt_int(days)) if is_number(views) and is_number(days) else ""
+    groups.append(
+        '<div class="pair-group"><div class="pair-title">Sales from posts<span>%s</span></div>%s</div>' % (
+            esc(head), _pair_rows([
+                ("Predicted", predicted_sales, fmt_sales(predicted_sales) if is_number(predicted_sales) else "n/a", "p-pred"),
+                ("Observed", sales, fmt_int(sales), "p-obs"),
+            ], top)))
+    warm = item.get("warm")
+    if isinstance(warm, dict) and is_number(warm.get("sales")) and is_number(warm.get("expected_sales")):
+        wtop = max(warm["expected_sales"], warm["sales"])
+        sent = "%s contacts messaged%s" % (fmt_int(warm.get("sent")), " (assumed)" if warm.get("sent_assumed") else "")
+        groups.append(
+            '<div class="pair-group"><div class="pair-title">Sales from messages<span>%s</span></div>%s</div>' % (
+                esc(sent), _pair_rows([
+                    ("Predicted", warm["expected_sales"], fmt_sales(warm["expected_sales"]), "p-pred"),
+                    ("Observed", warm["sales"], fmt_int(warm["sales"]), "p-obs"),
+                ], wtop)))
+
+    rate = ""
+    post = item.get("posterior") or {}
+    interval = post.get("interval")
+    pred = item.get("predicted_rate")
+    mean = post.get("mean")
+    if (isinstance(interval, list) and len(interval) == 2 and all(is_number(v) for v in interval)
+            and is_number(mean) and is_number(pred)):
+        low, high = sorted(interval)
+        axis_top = max(high, pred, mean) * 1.15 or 1.0
+
+        def at(v):
+            return 100.0 * max(0.0, min(v, axis_top)) / axis_top
+        level = post.get("interval_level")
+        level_text = "%s%%" % fmt_int(100 * level) if is_number(level) else "80%"
+        chance = item.get("p_rate_at_least_predicted")
+        weight = item.get("weight_on_observed")
+        facts = []
+        if is_number(chance):
+            facts.append("chance the rate is at least the prediction: <b>%s</b>" % fmt_prob(chance))
+        if is_number(weight):
+            facts.append("launch data carries %s of the weight" % fmt_pct(weight))
+        rate = (
+            '<div class="rate-block"><div class="pair-title">Conversion rate<span>sales per 1,000 promo views</span></div>'
+            '<div class="rate-read"><div><span class="rate-key k-post"></span>After launch <b class="num">%s</b>'
+            '<span class="rate-ci">%s interval %s to %s</span></div>'
+            '<div><span class="rate-key k-pred"></span>Predicted <b class="num">%s</b></div></div>'
+            '<div class="rate-axis" data-tip="After launch %s (%s interval %s to %s); predicted %s per 1,000 promo views">'
+            '<span class="rate-band" style="left:%.2f%%;width:%.2f%%"></span>'
+            '<span class="rate-pred" style="left:%.2f%%"></span>'
+            '<span class="rate-dot" style="left:%.2f%%"></span></div>'
+            '<div class="rate-ticks"><span>0</span><span>%s</span></div>'
+            '<div class="rate-facts">%s</div></div>'
+        ) % (
+            fmt_rate(mean), level_text, fmt_rate(low), fmt_rate(high), fmt_rate(pred),
+            fmt_rate(mean), level_text, fmt_rate(low), fmt_rate(high), fmt_rate(pred),
+            at(low), max(at(high) - at(low), 0.4), at(pred), at(mean), fmt_rate(axis_top),
+            " &middot; ".join(facts))
+    price = observed.get("price")
+    sub = "launched at %s" % fmt_price(price) if is_number(price) else "launched"
+    return (
+        '<article class="al-launch"><div class="al-name">%s<span>%s</span></div>%s%s</article>'
+    ) % (esc(name), esc(sub), "".join(groups), rate)
+
+
+def _option_row(row, kind, switch_to, remaining):
+    name = row.get("product") or "n/a"
+    p = row.get("p_first_sale_next_30")
+    feasible = row.get("feasible") is not False
+    fits = row.get("fits_remaining_hours") is not False
+    classes = ["opt-" + kind]
+    tags = []
+    if kind == "continue":
+        tags.append('<span class="tag">continue</span>')
+    if switch_to and name == switch_to:
+        classes.append("opt-switch")
+        tags.append('<span class="tag tag-switch">switch to</span>')
+    if not feasible:
+        classes.append("opt-out")
+        hours = '<span class="muted">ruled out</span>'
+        p_cell = '<span class="num muted">n/a</span>'
+        ev_cell = '<span class="num muted">n/a</span>'
+    else:
+        p_cell = (
+            '<span class="num">%s</span><div class="meter"><div class="meter-fill" style="width:%.1f%%"></div>'
+            '<div class="meter-half"></div></div>' % (fmt_prob(p), 100.0 * p if is_number(p) else 0.0))
+        ev_cell = '<span class="num">%s</span>' % fmt_money(row.get("ev"))
+        build = row.get("build_hours")
+        if kind == "continue" or (is_number(build) and build <= 0):
+            hours = '<span class="hrs-ok">no new build</span>'
+        elif not fits:
+            classes.append("opt-over")
+            # The hours left are in the table's title line.
+            hours = '<span class="over">needs %s\u00a0h</span>' % _hours_text(build)
+        else:
+            hours = '<span class="hrs-ok">%s h build</span>' % _hours_text(build)
+    return (
+        '<tr class="%s"><td class="o-name"><div class="o-prod">%s</div>%s</td>'
+        '<td class="o-p">%s</td><td class="o-ev">%s</td><td class="o-hrs hrs">%s</td></tr>'
+    ) % (" ".join(classes), esc(name), '<div class="o-tags">%s</div>' % "".join(tags) if tags else "",
+         p_cell, ev_cell, hours)
+
+
+def render_next30(block):
+    cont = block.get("continue")
+    alts = [a for a in block.get("alternatives") or [] if isinstance(a, dict)]
+    switch_to = block.get("switch_to")
+    remaining = block.get("remaining_hours")
+    shown = alts[:AFTER_ALTS_SHOWN]
+    # The product to switch to is always on the table, even past the cut.
+    if switch_to and not any(a.get("product") == switch_to for a in shown):
+        shown += [a for a in alts if a.get("product") == switch_to][:1]
+    hidden = len(alts) - len(shown)
+    rows = []
+    if isinstance(cont, dict):
+        rows.append(_option_row(cont, "continue", switch_to, remaining))
+    rows.extend(_option_row(a, "alt", switch_to, remaining) for a in shown)
+    more = ('<tr class="more"><td colspan="4">+%d more alternative%s not shown</td></tr>' % (
+        hidden, "" if hidden == 1 else "s")) if hidden > 0 else ""
+    left = "%s build hours left this month" % _hours_text(remaining) if is_number(remaining) else ""
+    return (
+        '<div class="next30"><div class="pair-title">Next 30 days<span>%s</span></div>'
+        '<table class="opts"><thead><tr><th class="o-name">Option</th><th class="o-p">P(first sale)</th>'
+        '<th class="o-ev">Expected rev</th><th class="o-hrs">Hours</th></tr></thead><tbody>%s%s</tbody></table></div>'
+    ) % (esc(left), "".join(rows), more)
+
+
+def render_pivot_brief(brief):
+    if not isinstance(brief, dict) or not isinstance(brief.get("brief"), str) or not brief["brief"].strip():
+        return ""
+    text = brief["brief"].strip()
+    lead, rest = "Next idea", text
+    if text.lower().startswith("next idea:"):
+        rest = text[len("next idea:"):].strip()
+    facts = []
+    if is_number(brief.get("remaining_hours")):
+        facts.append(("Build hours", "under %s" % _hours_text(brief["remaining_hours"])))
+    ceiling = brief.get("max_price_for_50pct")
+    if is_number(ceiling):
+        top = brief.get("max_price_searched")
+        facts.append(("Price for a 50% chance", "any up to %s" % fmt_price(top) if is_number(top) and ceiling >= top
+                      else "%s or less" % fmt_price(ceiling)))
+    elif "max_price_for_50pct" in brief:
+        facts.append(("Price for a 50% chance", "none reaches it"))
+    differ = brief.get("must_differ_from")
+    if isinstance(differ, dict):
+        parts = [str(differ[k]) if k != "price" else fmt_price(differ[k])
+                 for k in ("type", "price", "target_segment") if differ.get(k) not in (None, "")]
+        if parts:
+            facts.append(("Change one of", " · ".join(parts)))
+    return (
+        '<aside class="brief"><div class="brief-head">%s</div><p class="brief-text">%s</p>%s</aside>'
+    ) % (esc(lead), esc(rest), '<div class="brief-facts">%s</div>' % "".join(
+        '<div><span class="tile-label">%s</span><b>%s</b></div>' % (esc(k), esc(v)) for k, v in facts) if facts else "")
+
+
+def render_after_launch(report):
+    """The After launch screen: verdict, predicted vs observed, the next 30 days. '' without the block."""
+    block = valid_after_launch(report)
+    if block is None:
+        return ""
+    word, cls = VERDICTS[block["verdict"]]
+    happened, decision = split_reason(block.get("reason"))
+    switch_to = block.get("switch_to")
+    launches = "".join(render_launch_result(item) for item in block["launched"] if isinstance(item, dict))
+    assumptions = [a for a in block.get("assumptions") or [] if isinstance(a, str)]
+    notes = ('<details class="al-notes"><summary>Assumptions</summary><ul>%s</ul></details>' % "".join(
+        "<li>%s</li>" % esc(a) for a in assumptions)) if assumptions else ""
+    return (
+        '<section class="block after">'
+        '<div class="strip"><span>After launch</span><span>launch week against the prediction, and what to do next</span></div>'
+        '<div class="verdict-row"><div class="verdict %s" role="status"><span class="v-word">%s</span>%s</div>'
+        '<div class="v-reason"><p class="v-decision">%s</p>%s</div></div>'
+        '%s'
+        '<div class="al-grid"><div class="al-left">%s</div><div class="al-right">%s</div></div>%s'
+        '</section>'
+    ) % (cls, esc(word), '<span class="v-to">%s</span>' % esc(switch_to) if switch_to else "",
+         esc(decision), '<p class="v-happened">%s</p>' % esc(happened) if happened else "",
+         render_pivot_brief(block.get("pivot_brief")),
+         launches, render_next30(block), notes)
+
+
+# ---------------------------------------------------------------- sharing chain (referral)
+
+def _first_key(obj, keys):
+    for key in keys:
+        if isinstance(obj, dict) and obj.get(key) is not None:
+            return obj[key]
+    return None
+
+
+def valid_referral(report):
+    """The engine's referral block, read loosely while its shape settles; None leaves the panel out."""
+    block = report.get("referral")
+    if not isinstance(block, dict):
+        return None
+    hops = _first_key(block, ("hops", "by_hop", "chain"))
+    if not isinstance(hops, list):
+        return None
+    rows = []
+    for i, hop in enumerate(hops, 1):
+        if not isinstance(hop, dict):
+            continue
+        number = _first_key(hop, ("hop", "index", "n"))
+        recipients = _first_key(hop, ("expected_recipients", "recipients", "reached"))
+        buyers = _first_key(hop, ("expected_buyers", "buyers", "sales"))
+        if not is_number(recipients) or not is_number(buyers):
+            continue
+        rows.append((int(number) if is_number(number) else i, float(recipients), float(buyers)))
+    if not rows:
+        return None
+    p = block.get("p_first_sale") if isinstance(block.get("p_first_sale"), dict) else {}
+    with_ref = _first_key(block, ("p_first_sale_with", "p_first_sale_with_referral", "with_referral")) \
+        if not p else _first_key(p, ("with", "with_referral"))
+    without = _first_key(block, ("p_first_sale_without", "p_first_sale_without_referral", "without_referral")) \
+        if not p else _first_key(p, ("without", "without_referral"))
+    drop = _first_key(block, ("drops_off_at_hop", "drop_off_hop", "dropoff_hop"))
+    if not is_number(drop):
+        # Fallback: the first hop that reaches fewer than one person.
+        drop = next((n for n, r, _ in rows if r < 1.0), None)
+    return {
+        "product": block.get("product"),
+        "hops": rows,
+        "with": with_ref if is_number(with_ref) else None,
+        "without": without if is_number(without) else None,
+        "drop": int(drop) if is_number(drop) else None,
+    }
+
+
+def render_referral(report):
+    """Sharing chain: expected recipients and buyers by hop, and the chance of a first sale with and without it."""
+    ref = valid_referral(report)
+    if ref is None:
+        return ""
+    top = max(r for _, r, _ in ref["hops"]) or 1.0
+    rows = []
+    for number, recipients, buyers in ref["hops"]:
+        state = ""
+        if ref["drop"] is not None:
+            state = " hop-drop" if number == ref["drop"] else (" hop-after" if number > ref["drop"] else "")
+        # One bar per hop, people reached: buyers are a small fraction, so they are given as numbers.
+        rows.append(
+            '<div class="hop%s" data-tip="Hop %d: %s people reached, %s buyers">'
+            '<span class="hop-n">Hop %d%s</span>'
+            '<span class="pair-track"><span class="pair-fill hop-reach" style="width:%.2f%%"></span></span>'
+            '<span class="hop-val num">%s</span><span class="hop-val num">%s</span></div>' % (
+                state, number, fmt_sales(recipients), fmt_sales(buyers, True), number,
+                ' <span class="tag tag-drop">drops off</span>' if state == " hop-drop" else "",
+                100.0 * recipients / top, fmt_sales(recipients), fmt_sales(buyers, True)))
+    tiles = []
+    if ref["without"] is not None:
+        tiles.append(render_tile("P(first sale) without sharing", fmt_prob(ref["without"])))
+    if ref["with"] is not None:
+        tiles.append(render_tile("P(first sale) with sharing", fmt_prob(ref["with"]), "tile-hero"))
+    drop = ('<p class="hop-note">The chain drops off at hop %d.</p>' % ref["drop"]) if ref["drop"] is not None else ""
+    title = ref["product"] or "the top product"
+    return (
+        '<section class="block referral">'
+        '<div class="strip"><span>Sharing chain</span><span>%s: who passes it on, hop by hop</span></div>'
+        '<div class="ref-top"><div class="tiles">%s</div>%s</div>'
+        '<div class="hops"><div class="hop hop-head"><span>Hop</span><span>People reached (expected)</span>'
+        '<span class="hop-val">People</span><span class="hop-val">Buyers</span></div>%s</div></section>'
+    ) % (esc(title), "".join(tiles), drop, "".join(rows))
+
+
+
 def render_footer(report, profile=None, screens=5):
     items = []
     note = persona_note(report, profile)
@@ -2862,13 +3178,14 @@ def render_footer(report, profile=None, screens=5):
     return (
         '<footer class="foot">'
         '<div class="strip"><span>Read this with the numbers</span>'
-        '<span>model beliefs before launch, not results</span></div>'
+        '<span>%s</span></div>'
         '%s'
         '<p class="keys">Hover or use the arrow keys on a chart for daily values. '
         'Press 1 to %d to jump to a section, n and p for next and previous. '
         'Press + or - to change the text size, 0 to reset, t to switch between the light and dark theme.</p>'
         '</footer>'
-    ) % (notes, screens)
+    ) % ("model beliefs before launch; only the After launch section uses results"
+         if valid_after_launch(report) else "model beliefs before launch, not results", notes, screens)
 
 
 CSS = r"""
@@ -2886,7 +3203,7 @@ html,html[data-theme="light"]{
   --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
   --pos:var(--c1); --neg:var(--c2);
   --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
-  --warn:#c98a00; --crit:#dc3c3d;
+  --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62;
   --mesh:rgba(255,255,255,.72);
   --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
   --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
@@ -2899,7 +3216,7 @@ html[data-theme="dark"]{
   --c1:#338ced; --c2:#e76624; --c3:#00a888; --c4:#d28e05;
   /* Fan: a clearly visible outer band, a darker inner band of the same hue, a light median. */
   --band-outer:#3a6aa3; --band-inner:#24538a; --fan-line:#cce3fd;
-  --warn:#fbb315; --crit:#eb6263;
+  --warn:#fbb315; --crit:#eb6263; --good:#2fbf8f;
   --mesh:rgba(25,25,25,.7);
   /* Dark ramp runs the other way: low values recede into the dark surface. */
   --seq-0:#0e3d7e; --seq-1:#1757ac; --seq-2:#2370cd; --seq-3:#338ced; --seq-4:#519ced;
@@ -3402,6 +3719,100 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
 .present .surf-svg{max-height:41rem}
 .present .heat-svg{max-height:40rem}
 
+/* After launch: verdict, predicted against observed, the next 30 days */
+.verdict-row{display:flex;flex-wrap:wrap;align-items:center;gap:1rem 2.4rem}
+.verdict{--v:var(--text-2);display:inline-flex;flex-direction:column;align-items:flex-start;flex:none;
+  padding:.45rem 1.3rem .55rem 1.1rem;border:2px solid var(--v);box-shadow:inset 6px 0 0 var(--v);background:var(--surface-2)}
+.verdict.v-keep{--v:var(--good)}
+.verdict.v-pivot{--v:var(--warn)}
+.v-word{font-size:2.6rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;line-height:1.05;padding-left:.35rem}
+.v-word::before{display:inline-block;margin-right:.35em;color:var(--v);font-weight:700}
+.v-keep .v-word::before{content:"\2713\FE0E"}
+.v-pivot .v-word::before{content:"\21AA\FE0E"}
+.v-early .v-word::before{content:"\25D4\FE0E"}
+.v-to{font-size:.95rem;font-weight:600;padding-left:.4rem;margin-top:.15rem;max-width:20em}
+.v-to::before{content:"to ";font-weight:400;color:var(--text-2)}
+.v-reason{flex:1 1 26rem;min-width:0}
+.v-decision{margin:0;font-size:1.3rem;font-weight:600;line-height:1.3}
+.v-happened{margin:.35rem 0 0;font-size:.95rem;color:var(--text-2);line-height:1.35}
+.brief{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"head facts" "text facts";
+  gap:.2rem 2.6rem;align-items:center;margin-top:1rem;padding:.6rem 1.1rem .65rem;border:1px solid var(--rule);
+  background:var(--surface-2);box-shadow:inset 3px 0 0 var(--warn)}
+.brief-head{grid-area:head}
+.brief-text{grid-area:text}
+.brief-facts{grid-area:facts}
+.brief-head{font-size:.74rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+.brief-text{margin:.3rem 0 0;font-size:1.1rem;font-weight:500;line-height:1.35}
+.brief-facts{display:flex;flex-wrap:wrap;gap:.5rem 2.2rem}
+.brief-facts b{display:block;font-size:1rem;font-weight:600;margin-top:.1rem}
+.al-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:1.2rem 3.2rem;margin-top:1.5rem;align-items:start}
+.al-launch+.al-launch{margin-top:1.4rem}
+.al-name{font-size:1.3rem;font-weight:600;line-height:1.2;margin-bottom:.8rem}
+.al-name span{display:block;font-size:.8rem;font-weight:400;color:var(--text-2);margin-top:.15rem}
+.pair-title{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;font-size:.7rem;font-weight:700;
+  letter-spacing:.08em;text-transform:uppercase;border-bottom:1px solid var(--rule);padding-bottom:.25rem;margin-bottom:.45rem}
+.pair-title span{font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-2);text-align:right;font-size:.78rem}
+.pair-group{margin-bottom:1.1rem}
+.pair-row{display:grid;grid-template-columns:6.4rem minmax(0,1fr) 4.4rem;gap:.8rem;align-items:center;padding:.2rem 0}
+.pair-label{font-size:.9rem;color:var(--text-2)}
+.p-obs .pair-label{color:var(--text);font-weight:600}
+.pair-track{position:relative;display:block;height:.85rem}
+.pair-fill{position:absolute;left:0;top:0;bottom:0;min-width:2px;border-radius:0 4px 4px 0}
+.p-pred .pair-fill{background:var(--text-3)}
+.p-obs .pair-fill,.hop-reach{background:var(--c1)}
+.pair-val{text-align:right}
+.rate-read{font-size:.9rem;color:var(--text-2)}
+.rate-read>div{display:flex;flex-wrap:wrap;align-items:center;gap:.1rem .55rem;padding:.1rem 0}
+.rate-read b{color:var(--text);font-size:1.15rem}
+.rate-ci{font-size:.8rem}
+.rate-key{display:inline-block;flex:none;margin-right:.1rem}
+.rate-key.k-post{width:.8rem;height:.8rem;border-radius:50%;background:var(--c1)}
+.rate-key.k-pred{width:2px;height:1rem;background:var(--text)}
+.rate-axis{position:relative;height:1.7rem;margin-top:.55rem;border-bottom:1px solid var(--axis)}
+.rate-band{position:absolute;top:.45rem;height:.8rem;background:var(--band-outer);border-radius:4px}
+.rate-pred{position:absolute;top:0;bottom:-.35rem;width:2px;margin-left:-1px;background:var(--text)}
+.rate-dot{position:absolute;top:.85rem;width:.9rem;height:.9rem;margin:-.45rem 0 0 -.45rem;border-radius:50%;
+  background:var(--c1);box-shadow:0 0 0 2px var(--surface)}
+.rate-ticks{display:flex;justify-content:space-between;font-family:var(--mono);font-size:.7rem;color:var(--text-2);margin-top:.25rem}
+.rate-facts{font-size:.85rem;color:var(--text-2);margin-top:.5rem}
+.rate-facts b{color:var(--text)}
+table.opts{width:100%;border-collapse:collapse}
+.opts th{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);text-align:left;
+  padding:0 .7rem .4rem;border-bottom:1px solid var(--axis);white-space:nowrap}
+.opts th.o-p,.opts th.o-ev,.opts td.o-p,.opts td.o-ev{text-align:right}
+.opts td{padding:.5rem .7rem;border-bottom:1px solid var(--rule);vertical-align:middle}
+.o-prod{font-size:1.05rem;font-weight:600;line-height:1.2}
+.o-tags{display:flex;gap:.4rem;margin-top:.25rem}
+.opts td.o-hrs{white-space:nowrap;margin:0}
+.opts .hrs-ok{color:var(--text-2)}
+.opts tr.opt-switch td{background:var(--surface-2)}
+.opts tr.opt-switch td.o-name{box-shadow:inset 3px 0 0 var(--c1)}
+.tag-switch{border-color:var(--c1)}
+.opts tr.opt-out .o-prod{color:var(--text-3);font-weight:500}
+.opts tr.more td{font-size:.8rem;color:var(--text-2);border-bottom:0}
+.al-notes{margin-top:1.2rem;font-size:.78rem;color:var(--text-2)}
+.al-notes ul{margin:.4rem 0 0;padding-left:1.2rem}
+
+/* Sharing chain (referral) */
+.ref-top{display:flex;flex-wrap:wrap;align-items:flex-end;gap:1rem 3.2rem}
+.hop-note{margin:0 0 .3rem;font-size:1.15rem;font-weight:600}
+.hops{margin-top:1.4rem}
+.hop{display:grid;grid-template-columns:9rem minmax(0,1fr) 6rem 6rem;gap:1rem;align-items:center;padding:.35rem 0;
+  border-bottom:1px solid var(--rule)}
+.hop-head{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);
+  border-bottom:1px solid var(--axis);padding-top:0}
+.hop-n{font-size:1rem;font-weight:600;white-space:nowrap}
+.hop .pair-track{height:1rem}
+.hop-val{text-align:right}
+.hop-after .hop-n,.hop-after .hop-val{color:var(--text-3)}
+.hop-after .hop-reach{background:var(--text-3)}
+.tag-drop{margin-left:.4rem;border-color:var(--warn)}
+
+.present .al-notes{display:none}
+.present .after .v-happened{font-size:.9rem}
+.present .v-decision{font-size:1.15rem}
+.present .al-grid{margin-top:1.1rem}
+
 /* Present mode under 1800px wide: the 24px root floor holds the HTML text, and the charts go to one
    column so their SVG labels are drawn at least as large as on a 1920 screen. Screens may scroll. */
 @media (max-width:1799px){
@@ -3424,6 +3835,8 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
   .present .drivers .d-bar{width:10%;min-width:6rem}
   .present .drivers td.d-why{min-width:9rem}
   .present .drivers tr.wf-final td.d-why{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .present .al-grid{grid-template-columns:minmax(0,1fr)}
+  .present .brief{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "text" "facts"}
 }
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:minmax(0,1fr) !important}
@@ -3431,6 +3844,8 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
   .factors{grid-template-columns:minmax(0,1fr)}
   .caveats{grid-template-columns:minmax(0,1fr)}
   .surf-wrap{grid-template-columns:minmax(0,1fr)}
+  .al-grid{grid-template-columns:minmax(0,1fr)}
+  .brief{grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "text" "facts"}
 }
 @media print{
   html,html.present{font-size:11px}
@@ -3441,7 +3856,7 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
     --grid:#ededed; --axis:#c9c9c9; --rule:#e4e4e4; --rule-strong:#191919;
     --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
     --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
-    --warn:#c98a00; --crit:#dc3c3d; --mesh:rgba(255,255,255,.72);
+    --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62; --mesh:rgba(255,255,255,.72);
     --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
     --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
   }
@@ -3878,6 +4293,8 @@ def render_page(report, profile=None, charts=2, free_y=False, title=None, presen
         render_drivers(report, profile),
         render_surface(report),
         render_charts(report, charted, free_y) if charts > 0 else "",
+        render_referral(report),
+        render_after_launch(report),
     ]
     screens = [part for part in screens if part]
     body = "".join(
