@@ -311,7 +311,7 @@ Made to render as a waterfall. `base_rate` times every step's `value` equals `fi
 |---|---|
 | `products` | The two product names. |
 | `same_segment`, `correlation` | Same-segment pairs share reach draws, so their revenues move together. |
-| `revenue` | Combined `mean`, `median`, `p10`, `p90`, `std`. |
+| `revenue` | Combined `mean`, `median` (the 50th percentile), `p10`, `p25`, `p75`, `p90`, `std`, all from the same draws. |
 | `p_at_least_one_sale`, `creator_hours`, `within_time_budget`, `revenue_per_creator_hour` | Combined. |
 | `sharpe_like` | Mean over standard deviation of revenue per creator-hour. Heuristic. |
 | `time_split` | Suggested share of time per product. Heuristic: half-Kelly style, capped at 70%. |

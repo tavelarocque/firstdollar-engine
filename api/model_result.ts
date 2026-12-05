@@ -36,6 +36,10 @@ export type Distribution = {
   median: number;
   /** 10th percentile. */
   p10: number;
+  /** 25th percentile. */
+  p25: number;
+  /** 75th percentile. */
+  p75: number;
   /** 90th percentile. */
   p90: number;
   /** Standard deviation over draws. */
@@ -143,6 +147,8 @@ export type ModelResult = {
   stability: Stability | null;
   /** How the top product moves with the outreach rate; null without a direct outreach channel. */
   key_assumption: KeyAssumption | null;
+  /** P(first sale) and expected revenue for the #1 product over price x reach; null when switched off or #1 is infeasible. */
+  surface: Surface | null;
   /** A few plain-language sentences summarising the result. */
   summary: string;
 };
@@ -923,6 +929,48 @@ export type Perturbations = {
   loadings: string;
   /** Each ranged parameter with its [low, high], or per-key ranges for dict parameters. */
   ranged: Record<string, number[] | Record<string, number[]>>;
+};
+
+/** Decision surface for the #1 product. Rows are y (reach), columns are x (price): p_sale[i][j] is at y.values[i], x.values[j]. */
+export type Surface = {
+  /** Name of the #1 product. */
+  product: string;
+  /** Price axis: log-spaced from 0.25x to 4x the product's price, clamped to $5 to $500. */
+  x: SurfaceAxis;
+  /** Reach axis: multiples of the expected promo impressions, or of the warm contacts without an audience. */
+  y: SurfaceAxis;
+  /** Chance of a first sale at each grid point (rows y, columns x). */
+  p_sale: number[][];
+  /** Expected revenue in dollars at each grid point (rows y, columns x). */
+  expected: number[][];
+  /** The product as ranked: its price, reach 1x, and the surface's figures there. */
+  current: SurfaceCurrent;
+  /** Monte Carlo draws behind each grid point. */
+  draws_per_point: number;
+  /** What the reach axis scales. */
+  axis: "promo_impressions" | "warm_contacts";
+  /** How to read the grid, for display. */
+  note: string;
+};
+
+export type SurfaceAxis = {
+  /** Axis label for display. */
+  label: string;
+  /** Grid values, ascending. */
+  values: number[];
+};
+
+export type SurfaceCurrent = {
+  /** The product's price. */
+  x: number;
+  /** Always 1 (the expected reach). */
+  y: number;
+  /** Chance of a first sale at this point. */
+  p_sale: number;
+  /** Expected revenue at this point. */
+  expected: number;
+  /** Standard error of that expected revenue. */
+  expected_se: number;
 };
 
 export type KeyAssumption = {

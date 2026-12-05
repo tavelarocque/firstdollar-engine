@@ -32,6 +32,8 @@ class PairResult:
     mean: float
     median: float
     p10: float
+    p25: float
+    p75: float
     p90: float
     std: float
     p_at_least_one_sale: float
@@ -109,7 +111,7 @@ def evaluate_pair(
     share_a, share_b, full_a = kelly_time_split(
         sim_a.revenue_per_hour_draws, sim_b.revenue_per_hour_draws, config
     )
-    p10, median, p90 = np.percentile(revenue, [10, 50, 90])
+    p10, p25, median, p75, p90 = np.percentile(revenue, [10, 25, 50, 75, 90])
     return PairResult(
         name_a=sim_a.product.name,
         name_b=sim_b.product.name,
@@ -119,6 +121,8 @@ def evaluate_pair(
         mean=float(revenue.mean()),
         median=float(median),
         p10=float(p10),
+        p25=float(p25),
+        p75=float(p75),
         p90=float(p90),
         std=float(revenue.std()),
         p_at_least_one_sale=float(np.mean((sim_a.sales + sim_b.sales) >= 1)),

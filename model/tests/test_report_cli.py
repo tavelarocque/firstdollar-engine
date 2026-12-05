@@ -397,8 +397,9 @@ def test_a_40_hour_product_cannot_outrank_a_feasible_12_hour_product_on_a_16_hou
 @pytest.mark.parametrize("name", ["marcus_banker_bb.json", "zero_audience.json", "tiny_account.json"])
 def test_revenue_quantiles_are_ordered(name):
     report = run_model(load_profile(EXAMPLES / name), ModelConfig(stability=False, surface=False), seed=42)
-    for ticket in report["tickets"]:
-        for revenue in (ticket["revenue"], (ticket["selection_run"] or {}).get("revenue")):
-            if revenue is None:
-                continue
-            assert revenue["p10"] <= revenue["p25"] <= revenue["median"] <= revenue["p75"] <= revenue["p90"]
+    assert report["tickets"] and report["pairs"]
+    blocks = [t["revenue"] for t in report["tickets"]]
+    blocks += [t["selection_run"]["revenue"] for t in report["tickets"] if t["selection_run"]]
+    blocks += [pair["revenue"] for pair in report["pairs"]]
+    for revenue in blocks:
+        assert revenue["p10"] <= revenue["p25"] <= revenue["median"] <= revenue["p75"] <= revenue["p90"]

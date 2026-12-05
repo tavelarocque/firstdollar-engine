@@ -587,6 +587,8 @@ def _pair_dict(pair: PairResult, budget: float) -> Dict[str, Any]:
             "mean": _money(pair.mean),
             "median": _money(pair.median),
             "p10": _money(pair.p10),
+            "p25": _money(pair.p25),
+            "p75": _money(pair.p75),
             "p90": _money(pair.p90),
             "std": _money(pair.std),
         },
