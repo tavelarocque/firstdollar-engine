@@ -693,10 +693,23 @@ WARM_CONVERSION_MULTIPLIER: float = 1.25
 # SECONDARY / ANALOGUE: none of these sources measures digital product
 # purchases by friends. They are the nearest evidence on how often people one
 # knows put money behind one's ask.
-# - Scharf and Smith (2014), "Relational Altruism and Giving in Social
-#   Groups", CESifo Working Paper 4879: 39,238 JustGiving pages; a page
-#   collects on average 14.5 donations from 329 Facebook friends (about 4.4%),
-#   about GBP 24 per gift. The anchor for the $39-and-under rate.
+#
+# Base rate, up to $39: 5%, BRACKETED rather than measured. It sits between
+# the two kinds of ask a creator's outreach mixes:
+# - Broadcast asks convert about 1% to 5%. Scharf and Smith (2016), CESifo
+#   Working Paper 5952, JustGiving: about 15 donations per page against about
+#   330 Facebook friends (about 4.4%), about GBP 24 per gift.
+#   https://www.ifo.de/DocDL/cesifo1_wp5952.pdf
+# - Personal one-to-one asks convert about 10% to 15%. Aral and Walker (2011),
+#   "Creating Social Contagion Through Viral Product Design", Management
+#   Science: personal invitations, 16 adoptions of 160 (10%).
+#   https://pdodds.w3.uvm.edu/teaching/courses/2009-08UVM-300/docs/others/2011/aral2011a.pdf
+#   DellaVigna, List and Malmendier, "Testing for Altruism and Social Pressure
+#   in Charitable Giving", NBER Working Paper 15629: about 15% of those asked
+#   in person at the door gave. https://www.nber.org/papers/w15629.pdf
+# The 1% to 15% range spans both kinds of ask.
+#
+# Other evidence behind the shape:
 # - Meer (2011), "Brother, Can You Spare a Dime? Peer Pressure in Charitable
 #   Solicitation", Journal of Public Economics 95(7-8): social ties raise the
 #   probability of giving, not the amount. Supports a per-contact rate that
@@ -711,9 +724,12 @@ WARM_CONVERSION_MULTIPLIER: float = 1.25
 #   American Sociological Review 63(5), from the General Social Survey:
 #   discussing price with friends is "usually awkward" for 73%. Supports a
 #   lower rate at higher prices.
-# ASSUMPTION: the price anchors and the log-linear step between them, the
-# 2.5% at $99 and up, and the 2% for calls (a booked hour asks more of a
-# friend than a download). The ranges are wide on purpose.
+#
+# ASSUMPTION: the 5% central value within its bracket. ASSUMPTION: the $99
+# slope, that is the price anchors, the log-linear step between them and the
+# 2.5% at $99 and up (direction supported by DiMaggio and Louch 1998;
+# magnitude not measured). ASSUMPTION: the 2% for calls (a booked hour asks
+# more of a friend than a download). The ranges are wide on purpose.
 OUTREACH_RATE_LOW_PRICE: float = 0.05
 OUTREACH_RATE_LOW_PRICE_RANGE: Tuple[float, float] = (0.01, 0.15)
 OUTREACH_RATE_HIGH_PRICE: float = 0.025
@@ -724,11 +740,14 @@ OUTREACH_RATE_CALL_RANGE: Tuple[float, float] = (0.01, 0.03)
 OUTREACH_LOW_PRICE: float = 39.0
 OUTREACH_HIGH_PRICE: float = 99.0
 
-# ASSUMPTION: tie strength. When the profile splits its contacts into close
-# contacts and acquaintances, close contacts buy at 2x the rate above and
-# acquaintances at 0.5x. Direction supported by Meer (2011): stronger ties
-# raise the probability of giving. The sizes are our choice. Contacts given
-# only as reachable_contacts buy at the rate above (1x).
+# ASSUMPTION: tie strength weights. When the profile splits its contacts into
+# close contacts and acquaintances, close contacts buy at 2x the rate above
+# and acquaintances at 0.5x. Direction supported by Brown and Reingen (1987),
+# "Social Ties and Word-of-Mouth Referral Behavior", Journal of Consumer
+# Research 14(3), and Bapna et al. (2017), "Trust and the Strength of Ties in
+# Online Social Networks", both finding stronger ties more influential, and by
+# Meer (2011) above; the 2x and 0.5x magnitudes are not measured. Contacts
+# given only as reachable_contacts buy at the rate above (1x).
 OUTREACH_TIE_MULTIPLIER: Dict[str, float] = {"close": 2.0, "acquaintance": 0.5, "unspecified": 1.0}
 
 # ASSUMPTION: the outreach rate is flagged as the key assumption when direct
