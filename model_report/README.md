@@ -21,7 +21,7 @@ This shells out to `.venv/bin/python -m model run PROFILE --seed 42 --json`, rea
 **2. For the projector**
 
 ```
-python3 model_report/make_report.py --run model/examples/marcus_banker_bb.json --seed 42 --present
+python3 model_report/make_report.py --run model/examples/marcus_banker_bb.json --seed 42 --present --ai-assisted
 ```
 
 Same page, laid out as one screen per stop of the walkthrough. See "Presentation mode".
@@ -33,7 +33,7 @@ Same page, laid out as one screen per stop of the walkthrough. See "Presentation
 python3 model_report/make_report.py /tmp/run.json --profile model/examples/marcus_banker_bb.json
 ```
 
-A saved run is kept in `examples/tiny_account_report.json` (model 0.6.0, seed 42), so a page can be rebuilt even when the engine is mid-change:
+A saved run is kept in `examples/tiny_account_report.json` (model 0.7.0, seed 42), so a page can be rebuilt even when the engine is mid-change:
 
 ```
 python3 model_report/make_report.py model_report/examples/tiny_account_report.json --profile model/examples/tiny_account.json
@@ -58,6 +58,7 @@ open model_report/report.html
 | `REPORT.json` or `-` | | Saved engine output, or `-` to read it from stdin. |
 | `--run PROFILE.json` | | Run the engine on this profile instead of reading a saved file. |
 | `--seed N` | 42 | Seed passed to the engine with `--run`. |
+| `--ai-assisted` | off | Passed to the engine with `--run`: it cuts the writing and graphics share of creation hours. The page then says so in a quiet line under the ticket table. |
 | `--python PATH` | `.venv/bin/python` if present | Interpreter used for `--run`. |
 | `--profile PROFILE.json` | the `--run` profile | Profile to read the display-only fields from. |
 | `-o`, `--out FILE` | `model_report/report.html` | Where to write the page. |
@@ -90,6 +91,7 @@ Every piece below is drawn only when its data is in the input. A missing piece l
    - P(first sale) is green at 50% or more and red below. The tick on its bar marks 50%. A chance of 99.5% or more is printed as ">99%", never as 100%, and one below 0.5% as "<1%".
    - **When P(first sale) stops separating products.** If every product that fits the budget is at 95% or more (`P_CERTAIN` in the script), the column moves after revenue and $ per hour and is set small, and a quiet line under the table says to compare on expected revenue and $ per hour. A product below 95%, such as a course at 89%, keeps its large amber figure, so the one that differs still stands out.
    - **Sales per 1,000 views.** Implied purchases per 1,000 promotion impressions on a tiny log scale between two reference bounds, cold traffic (0.01) and a warm email list (186). The band is the span between them and the dot is the product. A value outside the bounds is printed in red with "outside the bounds". The column is left out when no ticket has the field.
+   - **Hours note.** When the engine's hours assume AI-assisted writing (`assumptions.ai_assisted`, or `tickets[].hours.ai_assisted`), a quiet line under the table says so, with the cut from `assumptions.ai_writing_cut`.
    - **Notes under the table.** The engine's fit-spread warning (`fit_spread.warning`, `fit_spread.experience_warning`, and any `model_warnings`) as small amber notes directly under the table, each once. They also stay in the warnings at the bottom.
    - The bar under p10 to p90 uses one dollar scale for the whole table, with a tick at the median.
    - Rows with a green edge are the ones charted below.
@@ -145,7 +147,7 @@ The page reads the engine's output first and the profile second. The engine echo
 | $ per hour | `tickets[].revenue_per_creator_hour`, `creator_hours`, `within_time_budget` | The column is left out when no ticket has it. |
 | Over-budget group | `tickets[].within_time_budget: false` on a feasible ticket, text from `budget_flag` | No "Over your time budget" line. |
 | Notes under the table | `fit_spread.warning`, `fit_spread.experience_warning`, `model_warnings[]` | No note. |
-| Stability line | `stability`: share from `p_top_unchanged` (0 to 1, or a percent), count from `runs`, tau from `mean_kendall_tau`, parameter from `most_flipping_parameter`, else the `one_at_a_time[]` row with the highest `flip_share` above 0. Other spellings the script accepts are listed in `STABILITY_*_KEYS`. | No line. When #1 holds in every run and nothing flips it, the line ends "no single parameter flips it". |
+| Stability line | `stability`: share from `p_top_unchanged` (0 to 1, or a percent), count from `runs`, tau from `mean_kendall_tau`, parameter from `most_flipping_parameter` (a string, or an object with `parameter`), else the `one_at_a_time[]` row with the highest `flip_share` above 0. Other spellings the script accepts are listed in `STABILITY_*_KEYS`. | No line. When #1 holds in every run and nothing flips it, the line ends "no single parameter flips it". |
 | Launch week | `launch_timeline` (or `launch_week`, `launch`) at the top level or on a ticket: `days[]`, `expected_sales[]`, optional `cart_close_day` (or `cart_close: true` for the last day), optional `product` to name the ticket | No chart. Days and values that do not pair up, or are not numbers, leave the chart out. |
 | Sales per 1,000 views | `tickets[].sanity` (or `sanity_band`, `plausibility`): `purchases_per_1000`, `cold_traffic`, `warm_email`; bounds may also come from a top-level `sanity_bounds` | Bounds default to 0.01 and 186. No column when no ticket has a value. |
 

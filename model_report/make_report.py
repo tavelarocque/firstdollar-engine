@@ -171,13 +171,15 @@ def load_json_file(path, what):
         raise InputError("%s is not valid JSON (%s): %s" % (what, exc, path))
 
 
-def run_engine(profile_path, seed, python=None):
+def run_engine(profile_path, seed, python=None, ai_assisted=False):
     """Shell out to the model engine and parse the JSON it prints."""
     venv_python = os.path.join(REPO_ROOT, ".venv", "bin", "python")
     interpreter = python or (venv_python if os.path.exists(venv_python) else sys.executable)
     command = [interpreter, "-m", "model", "run", os.path.abspath(profile_path), "--json"]
     if seed is not None:
         command += ["--seed", str(seed)]
+    if ai_assisted:
+        command.append("--ai-assisted")
     try:
         done = subprocess.run(
             command, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1182,6 +1184,13 @@ def table_notes(report):
     return out
 
 
+def hours_ai_assisted(report):
+    """True when the engine says the creation hours were cut for AI-assisted writing."""
+    if dig(report, "assumptions", "ai_assisted") is True:
+        return True
+    return any(isinstance(t, dict) and dig(t, "hours", "ai_assisted") is True for t in report.get("tickets") or [])
+
+
 def render_table(report, charted_names):
     in_budget, over, ruled_out = group_tickets(report["tickets"])
     feasible_tickets = in_budget + over
@@ -1236,6 +1245,12 @@ def render_table(report, charted_names):
             '<p class="table-note quiet">Every product that fits the budget is %s or more likely to make a '
             'first sale, so that column is shown small: compare on expected revenue%s.</p>'
         ) % (fmt_pct(P_CERTAIN), " and $ per hour" if has_per_hour else "")
+    if hours_ai_assisted(report):
+        cut = dig(report, "assumptions", "ai_writing_cut")
+        saturated_html += (
+            '<p class="table-note quiet">Hours assume AI-assisted writing and graphics%s; '
+            'recording and live delivery are not cut.</p>'
+        ) % ((" (%s less on those parts)" % fmt_pct(cut)) if is_number(cut) and 0 < cut < 1 else "")
     return (
         '<section class="block">'
         '<div class="strip"><span>Trade tickets</span><span>%s</span></div>'
@@ -1422,7 +1437,7 @@ def stability_summary(report):
     for key in STABILITY_PARAM_KEYS:
         value = raw.get(key)
         if isinstance(value, dict):
-            value = value.get("label") or value.get("name") or value.get("param") or value.get("key")
+            value = value.get("parameter") or value.get("label") or value.get("name") or value.get("param") or value.get("key")
         if isinstance(value, str) and value.strip():
             param = value.strip()
             break
@@ -1455,7 +1470,9 @@ def render_stability(report, ticket):
         shown = ">99%"
     text = "#1 holds in %s %s" % (shown, what)
     if found["param"]:
-        text += "; most sensitive to: %s" % prettify(found["param"].replace(".", " ")).lower()
+        head, _, tail = found["param"].partition(".")
+        name = prettify(head).lower() + (" (%s)" % prettify(tail).lower() if tail else "")
+        text += "; most sensitive to: %s" % name
     elif share >= 1.0:
         text += "; no single parameter flips it"
     tau = ""
@@ -2490,6 +2507,8 @@ def build_parser():
     parser.add_argument("--python", default=None, help="interpreter used for --run (default: .venv/bin/python if present)")
     parser.add_argument("--profile", default=None,
                         help="profile JSON, read for the niche, the audience panel, the factors and the fictional flag")
+    parser.add_argument("--ai-assisted", action="store_true",
+                        help="pass --ai-assisted to the engine with --run (shorter writing and graphics hours)")
     parser.add_argument("--present", action="store_true",
                         help="presentation mode: larger type, fewer secondary stats, one section per screen")
     parser.add_argument("-o", "--out", default=DEFAULT_OUT, help="output HTML file (default: model_report/report.html)")
@@ -2506,7 +2525,7 @@ def main(argv=None):
         return 2
     try:
         if args.run:
-            report = run_engine(args.run, args.seed, args.python)
+            report = run_engine(args.run, args.seed, args.python, args.ai_assisted)
             profile_path = args.profile or args.run
         else:
             report = load_json_file(args.report, "report JSON")
