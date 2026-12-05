@@ -34,6 +34,7 @@ from .conversion import (
     capped_poisson_mean,
     creator_multiplier,
     creator_sigma,
+    creator_sigma_warm,
     prior_mean_conversion,
     shrink_fits,
 )
@@ -155,12 +156,15 @@ class _Evaluator:
         mean = alpha / (alpha + beta)
         return dict(zip(self.names, (float(v) for v in mean)))
 
-    def creator_h(self, config: ModelConfig) -> Optional[np.ndarray]:
-        """The creator multiplier H per draw under ``config`` (None when it is 1)."""
+    def creator_h(self, config: ModelConfig) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """(H for the posts, H_warm for outreach) per draw under ``config``; None when both are 1."""
         if self.creator_z is None:
             return None
         sigma, _ = creator_sigma(self.profile.audience.followers, self.profile.past_sales, config)
-        return creator_multiplier(self.creator_z, sigma) if sigma > 0 else None
+        sigma_warm = creator_sigma_warm(self.profile.audience.followers, self.profile.past_sales, config)
+        if sigma <= 0 and sigma_warm <= 0:
+            return None
+        return creator_multiplier(self.creator_z, sigma), creator_multiplier(self.creator_z, sigma_warm)
 
     def _figures(
         self,
@@ -168,33 +172,31 @@ class _Evaluator:
         ratio: float,
         outreach: float,
         config: ModelConfig,
-        h: Optional[np.ndarray],
+        h: Optional[Tuple[np.ndarray, np.ndarray]],
         full: bool,
     ) -> Tuple[float, float, float, float, float]:
         """(p_sale, expected revenue, revenue per hour, sharpe, mean hours) for one product.
 
-        Per draw, expected sales are (posts x ``ratio`` + ``outreach``) x H.
-        Without a capacity cap the means are linear in that rate (and H has
-        mean 1), so only the chance of a sale (and the sharpe metric) needs
-        the draws; ``full`` False skips them when only the hours are wanted.
+        Per draw, expected sales are posts x ``ratio`` x H + ``outreach`` x
+        H_warm. Without a capacity cap the means are linear in that rate (and
+        both multipliers have mean 1), so only the chance of a sale (and the
+        sharpe metric) needs the draws; ``full`` False skips them when only
+        the hours are wanted.
         """
         name = sim.product.name
         build = creation_hours(sim.product, config)
         per_sale = hours_per_sale(sim.product, config)
         price = sim.price
         post = self.post_rate[name]
+        if h is None:
+            rate = post * ratio + outreach
+        else:
+            rate = post * ratio * h[0] + outreach * h[1]
         if sim.capacity is None and not (full and config.ranking_metric == "sharpe"):
-            post_mean = float(post.mean()) if h is None else float(np.dot(post, h)) / post.size
-            sales = post_mean * ratio + outreach
+            sales = float(rate.mean())
             mean_hours = build + per_sale * sales
-            p_sale = 0.0
-            if full:
-                rate = post * ratio + outreach
-                p_sale = float(1.0 - np.mean(np.exp(-(rate if h is None else rate * h))))
+            p_sale = float(1.0 - np.mean(np.exp(-rate))) if full else 0.0
             return p_sale, price * sales, price * sales / max(mean_hours, 1e-9), 0.0, mean_hours
-        rate = post * ratio + outreach
-        if h is not None:
-            rate = rate * h
         capped = rate if sim.capacity is None else capped_poisson_mean(rate, sim.capacity)
         revenue = price * capped
         hours = build + per_sale * capped
@@ -270,6 +272,9 @@ def ranged_parameters(profile: Profile, config: ModelConfig) -> List[Tuple[Param
     if config.creator_heterogeneity:
         low, high = config.creator_sigma_h_range
         out.append((("creator_sigma_h", None), (float(low), float(high))))
+        if has_outreach(profile, config):
+            low, high = config.creator_sigma_warm_range
+            out.append((("creator_sigma_warm", None), (float(low), float(high))))
     types = {c.type for c in profile.candidates}
     kinds = {c.download_kind or config.download_kind_default for c in profile.candidates if c.type == "download"}
     for kind in sorted(kinds):

@@ -100,3 +100,33 @@ def test_small_audiences_mix_the_two_channels():
         assert 0 < top["channels"]["warm_share"] < 1
         shares.append(top["channels"]["warm_share"])
     assert shares[0] > shares[1], "fewer followers, more of the sales come from contacts"
+
+
+def test_warm_channel_has_its_own_smaller_spread_from_the_same_creator_draw():
+    from model.conversion import creator_multiplier, creator_sigma, creator_sigma_warm
+    from model.profile import PastSales
+    from model.simulate import simulate_product
+
+    assert DEFAULT_CONFIG.creator_sigma_warm == 1.0
+    assert DEFAULT_CONFIG.creator_sigma_warm_range == (0.6, 1.6)
+    profile = zero_profile()
+    sim = simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=42)
+    assert sim.creator_sigma == pytest.approx(1.6) and sim.creator_sigma_warm == pytest.approx(1.0)
+    # Same z: the two multipliers rise and fall together, both with mean 1.
+    h_social = creator_multiplier(sim.creator_z, sim.creator_sigma)
+    h_warm = creator_multiplier(sim.creator_z, sim.creator_sigma_warm)
+    assert np.array_equal(np.argsort(h_social), np.argsort(h_warm))
+    assert h_social.mean() == pytest.approx(1.0) and h_warm.mean() == pytest.approx(1.0)
+    # With no audience every sale is warm, so P(sale) follows H_warm exactly.
+    assert sim.p_sale == pytest.approx(1.0 - np.mean(np.exp(-sim.outreach_expected_sales * h_warm)), rel=1e-9)
+    # A smaller spread around the same mean gives a higher chance of a first sale.
+    wide = simulate_product(profile, profile.candidates[0], ModelConfig(creator_sigma_warm=1.6), seed=42)
+    assert wide.p_sale < sim.p_sale
+    assert wide.warm_expected_sales == pytest.approx(sim.warm_expected_sales, rel=1e-9)
+    # Own sales narrow both spreads by the same (1 - w).
+    sales = PastSales(count=5, viewers=20_000, avg_price=39)
+    sigma, w = creator_sigma(0, sales, DEFAULT_CONFIG)
+    assert 0 < w < 1 and sigma == pytest.approx(1.6 * (1 - w))
+    assert creator_sigma_warm(0, sales, DEFAULT_CONFIG) == pytest.approx(1.0 * (1 - w))
+    ranged = {parameter_name(p): r for p, r in ranged_parameters(profile, DEFAULT_CONFIG)}
+    assert ranged["creator_sigma_warm"] == (0.6, 1.6)

@@ -442,7 +442,11 @@ PRIOR_PSEUDO_SALES: float = 5.0
 # shared by ALL products in that draw (a common random number): the products
 # are compared for the same unknown creator, and since E[H] = 1 the
 # calibration to Stan's tier MEANS is unchanged. H multiplies expected sales
-# from the posts and from direct outreach.
+# from the posts. Direct outreach gets its own, smaller spread from the SAME
+# standard normal draw z (creator quality moves both channels together):
+#     H_social = exp(sigma_H z - sigma_H^2 / 2)
+#     H_warm   = exp(sigma_warm z - sigma_warm^2 / 2)
+# Both have mean 1, so the calibration is unchanged.
 #
 # ASSUMPTION: sigma_H = 1.6 central, sensitivity range 1.2 to 2.0. Sources:
 #   - Hecker 2023, "Life in Patreonia" (Graphtreon data, about 130K Patreon
@@ -469,7 +473,18 @@ CREATOR_SIGMA_H_RANGE: Tuple[float, float] = (1.2, 2.0)
 # creator, so H stays common to all products. A creator with no history keeps
 # the full spread; one whose own data dominates the prior keeps almost none.
 # This is the bridge to the Thompson loop: each launch's results add to the
-# own data, raise w, and shrink the creator-level uncertainty further.
+# own data, raise w, and shrink the creator-level uncertainty further. The
+# same (1 - w) narrows sigma_warm.
+
+# DERIVED / ANALOGUE: sigma_warm 1.0, the creator-level spread of sales to
+# contacts messaged directly. Scharf and Smith (2014), CESifo Working Paper
+# 4879, 39,238 JustGiving pages: a page collects on average 14.5 donations
+# against a median of 9, a mean / median ratio of about 1.6. For a lognormal
+# mean / median = exp(sigma^2 / 2), so sigma = sqrt(2 ln 1.6) = 0.97. Giving to
+# a friend's page stands in for buying a friend's product. Sensitivity range
+# 0.6 to 1.6 (up to the posts' sigma_H) in the rank stability check.
+CREATOR_SIGMA_WARM: float = 1.0
+CREATOR_SIGMA_WARM_RANGE: Tuple[float, float] = (0.6, 1.6)
 
 # Numerical guard rails for the conversion mean (not a modelling choice).
 CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
@@ -1098,6 +1113,8 @@ class ModelConfig:
     creator_heterogeneity: bool = CREATOR_HETEROGENEITY
     creator_sigma_h: float = CREATOR_SIGMA_H
     creator_sigma_h_range: Tuple[float, float] = CREATOR_SIGMA_H_RANGE
+    creator_sigma_warm: float = CREATOR_SIGMA_WARM
+    creator_sigma_warm_range: Tuple[float, float] = CREATOR_SIGMA_WARM_RANGE
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 
     weeks_per_month: float = WEEKS_PER_MONTH

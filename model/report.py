@@ -9,7 +9,7 @@ import numpy as np
 
 from . import priors
 from .calibration import calibration_summary
-from .conversion import creator_sigma, fit_factor, revenue_anchor, tier_for_followers, tier_label
+from .conversion import creator_sigma, creator_sigma_warm, fit_factor, revenue_anchor, tier_for_followers, tier_label
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
@@ -620,6 +620,8 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "creator_heterogeneity": config.creator_heterogeneity,
         "creator_sigma_h": config.creator_sigma_h,
         "creator_sigma_h_range": list(config.creator_sigma_h_range),
+        "creator_sigma_warm": config.creator_sigma_warm,
+        "creator_sigma_warm_range": list(config.creator_sigma_warm_range),
         "stability_runs": config.stability_runs,
         "stability_loading_concentration": config.stability_loading_concentration,
         "stability_experience_range": config.stability_experience_range,
@@ -716,15 +718,21 @@ def _winners_curse(
 def _heterogeneity(profile: Profile, config: ModelConfig) -> Dict[str, Any]:
     """The creator heterogeneity block: the spread used and why."""
     sigma, weight = creator_sigma(profile.audience.followers, profile.past_sales, config)
+    sigma_warm = creator_sigma_warm(profile.audience.followers, profile.past_sales, config)
     return {
         "applied": bool(config.creator_heterogeneity),
         "sigma_h": round(sigma, 4),
         "sigma_h_central": config.creator_sigma_h,
         "sigma_h_range": list(config.creator_sigma_h_range),
+        "sigma_warm": round(sigma_warm, 4),
+        "sigma_warm_central": config.creator_sigma_warm,
+        "sigma_warm_range": list(config.creator_sigma_warm_range),
         "weight_on_own_data": round(weight, 4),
-        "note": "One mean-one lognormal multiplier per simulation draw, shared by all products: "
-        "creators in the same tier differ widely. sigma_H 1.6 is an ASSUMPTION below the 1.84 fitted to "
-        "Patreon earnings (Hecker 2023), narrowed by sigma_H x (1 - w) when the creator has own sales data.",
+        "note": "One standard normal creator draw z per simulation draw, shared by all products: creators in "
+        "the same tier differ widely. Sales from the posts get H = exp(sigma_H z - sigma_H^2 / 2); sigma_H 1.6 "
+        "is an ASSUMPTION below the 1.84 fitted to Patreon earnings (Hecker 2023). Sales from direct outreach "
+        "get the same z with sigma_warm 1.0 (DERIVED / ANALOGUE from JustGiving donations, Scharf and Smith "
+        "2014). Both have mean 1 and narrow by (1 - w) when the creator has own sales data.",
     }
 
 
@@ -948,10 +956,11 @@ def format_summary(report: Dict[str, Any]) -> str:
     spread = report.get("creator_heterogeneity")
     if spread and spread["applied"]:
         lines.append(
-            "Creator spread: each draw is a different possible creator (lognormal, sigma %.2f%s), so the "
-            "median is below the mean and the chance of a sale is below what the tier average alone implies."
+            "Creator spread: each draw is a different possible creator (lognormal, sigma %.2f for the posts%s%s), "
+            "so the median is below the mean and the chance of a sale is below what the tier average alone implies."
             % (
                 spread["sigma_h"],
+                ", %.2f for direct outreach" % spread["sigma_warm"] if report.get("warm_network") else "",
                 "" if not spread["weight_on_own_data"] else ", narrowed by own sales data",
             )
         )

@@ -357,6 +357,14 @@ def creator_sigma(followers: float, past_sales: Optional[PastSales], config: Mod
     return float(config.creator_sigma_h) * (1.0 - w), w
 
 
+def creator_sigma_warm(followers: float, past_sales: Optional[PastSales], config: ModelConfig) -> float:
+    """The warm channel's creator-level spread: sigma_warm x (1 - w), with the same w as ``creator_sigma``."""
+    if not config.creator_heterogeneity:
+        return 0.0
+    _, w = creator_sigma(followers, past_sales, config)
+    return float(config.creator_sigma_warm) * (1.0 - w)
+
+
 def creator_multiplier(z: ArrayLike, sigma: float) -> np.ndarray:
     """H = exp(-sigma^2 / 2 + sigma z) for standard normal draws z, so E[H] = 1.
 

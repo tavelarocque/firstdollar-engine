@@ -33,6 +33,7 @@ from .conversion import (
     beta_parameters,
     conversion_posterior,
     creator_multiplier,
+    creator_sigma_warm,
     creator_sigma,
     prior_mean_conversion,
     sample_fit,
@@ -153,6 +154,7 @@ class ProductSimulation:
     post_sales_rate: Optional[np.ndarray] = None
     creator_z: Optional[np.ndarray] = None
     creator_sigma: float = 0.0
+    creator_sigma_warm: float = 0.0
     creator_weight_on_own_data: float = 0.0
     social_expected_sales: float = 0.0
     warm_expected_sales: float = 0.0
@@ -274,6 +276,9 @@ def simulate_product(
     sigma_h, creator_w = creator_sigma(profile.audience.followers, profile.past_sales, config)
     creator_z = stream(seed, run, "creator").standard_normal(n)
     creator_h = creator_multiplier(creator_z, sigma_h)
+    # The warm channel: the same creator draw z, a smaller spread.
+    sigma_warm = creator_sigma_warm(profile.audience.followers, profile.past_sales, config)
+    creator_h_warm = creator_multiplier(creator_z, sigma_warm)
     if feasible:
         key = product.name.lower()
         # Beta(alpha, beta) built from two gammas on separate streams, and the
@@ -300,11 +305,12 @@ def simulate_product(
         gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(beta)
         conversion = gamma_a / (gamma_a + gamma_b)
         rng = stream(seed, run, "sales", key)
-        # Sales from the promotion posts, plus the direct outreach channel
-        # (contacts messaged personally, see warm.py), times the creator
-        # multiplier H. H is drawn on a stream keyed by the run only, not the
-        # product, so draw i is the same unknown creator for every product.
-        expected_sales = (reach * conversion + outreach) * creator_h
+        # Sales from the promotion posts times the creator multiplier H, plus
+        # the direct outreach channel (contacts messaged personally, see
+        # warm.py) times H_warm: the same creator draw z with a smaller spread.
+        # z is drawn on a stream keyed by the run only, not the product, so
+        # draw i is the same unknown creator for every product.
+        expected_sales = reach * conversion * creator_h + outreach * creator_h_warm
         # Chance of a first sale, with the Poisson step integrated exactly:
         # P(sales >= 1 | reach, conversion) = 1 - exp(-expected sales).
         # Less noisy than counting draws, and the capacity cap cannot change it.
@@ -312,7 +318,7 @@ def simulate_product(
         post_sales_rate = reach * conversion
         # The two channels before any capacity cap: posts and direct outreach.
         social_expected = float(np.mean(post_sales_rate * creator_h))
-        warm_expected = float(outreach * np.mean(creator_h))
+        warm_expected = float(outreach * np.mean(creator_h_warm))
         daily = rng.poisson(expected_sales[:, None] * weights[None, :])
         cumulative = np.cumsum(daily, axis=1)
         uncapped_sales = cumulative[:, -1].copy()
@@ -359,6 +365,7 @@ def simulate_product(
         post_sales_rate=post_sales_rate,
         creator_z=creator_z,
         creator_sigma=sigma_h,
+        creator_sigma_warm=sigma_warm,
         creator_weight_on_own_data=creator_w,
         social_expected_sales=social_expected,
         warm_expected_sales=warm_expected,
