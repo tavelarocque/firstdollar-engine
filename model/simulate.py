@@ -223,6 +223,7 @@ def simulate_product(
     outreach_scale: float = 1.0,
     evidence: Optional[Tuple[float, float]] = None,
     creator_extra_viewers: float = 0.0,
+    reach_factor: float = 1.0,
 ) -> ProductSimulation:
     """Run the Monte Carlo for one candidate product.
 
@@ -236,7 +237,9 @@ def simulate_product(
     ``evidence`` (views, sales) and ``creator_extra_viewers`` are used only
     after a launch (after_launch.py): the views and sales update this
     product's conversion on top of any past sales, and the extra viewers
-    narrow the creator-level spread as past sales do. Left at their defaults
+    narrow the creator-level spread as past sales do. ``reach_factor``
+    scales the promo impressions after the draw (a product kept on sale
+    reaches an audience that has already seen it). Left at their defaults
     the run is unchanged.
     """
     seed = resolve_seed(seed)
@@ -271,6 +274,8 @@ def simulate_product(
 
     z = stream(seed, run, "reach", normalise_segment(product.target_segment)).standard_normal(n)
     reach = lognormal_reach(centre, sigma, z)
+    if reach_factor != 1.0:
+        reach = reach * float(reach_factor)
 
     capacity: Optional[int] = None
     notes: List[str] = []

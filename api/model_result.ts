@@ -1001,7 +1001,7 @@ export type AfterLaunch = {
   creator_share: number;
   /** Weight on the observed data below which the verdict is too_early. */
   min_weight: number;
-  /** Notes on the pooling share, the hours budget and direct outreach. */
+  /** Notes on the pooling share, the hours budget, direct outreach (contacts used up, the re-ask factor) and repeat reach. */
   assumptions: string[];
 };
 
@@ -1009,8 +1009,10 @@ export type AfterLaunch = {
 export type PivotBrief = {
   /** Build hours left this month (same as after_launch.remaining_hours). */
   remaining_hours: number;
-  /** Highest price at which a new download with average fit, for the main segment, keeps P(first sale in 30 days) >= 0.5 under the revised beliefs; capped at 500 (the top of the range searched); null if none reaches 0.5 even at $5. */
+  /** Highest price at which a new download with average fit, for the main segment, keeps P(first sale in 30 days) >= 0.5 under the revised beliefs; equals max_price_searched when price is not what holds it back; null if none reaches 0.5 even at $5. */
   max_price_for_50pct: number | null;
+  /** Top of the price range searched: where the calibrated price response stops (about $212), at most $500. */
+  max_price_searched: number;
   /** The hypothetical idea that price was found for. */
   idea: PivotBriefIdea;
   /** The flopped product: the next idea should change at least one of these. */
@@ -1052,6 +1054,23 @@ export type AfterLaunchLaunched = {
   weight_on_observed: number;
   /** Chance the true rate is at least the predicted rate. */
   p_rate_at_least_predicted: number;
+  /** Direct outreach during the launch; null without a warm network. */
+  warm: AfterLaunchWarm | null;
+};
+
+export type AfterLaunchWarm = {
+  /** Contacts messaged for the launch (launch_results[].warm_sent, else every reachable contact). */
+  sent: number;
+  /** True when warm_sent was not given and every reachable contact is assumed messaged. */
+  sent_assumed: boolean;
+  /** Sales from those messages (launch_results[].warm_sales); null when not given. */
+  sales: number | null;
+  /** Predicted purchases per contact messaged. */
+  predicted_rate: number;
+  /** predicted_rate times sent. */
+  expected_sales: number;
+  /** Updated purchases per contact messaged; null without warm_sales. */
+  posterior_rate: number | null;
 };
 
 export type AfterLaunchObserved = {
@@ -1098,6 +1117,12 @@ export type AfterLaunchOption = {
   /** Launch evidence this option was updated with: views (in its own rate's units) and sales. */
   evidence_views: number;
   evidence_sales: number;
+  /** Expected sales from direct outreach in the next 30 days. */
+  warm_expected_sales: number;
+  /** Promo impressions as a share of a fresh launch's: the repeat-reach factor (0.4) when continuing, 1 otherwise. */
+  reach_factor: number;
+  /** Direct outreach against the main run: the launch's update times the contacts still available (0 when continuing after every contact was messaged; the re-ask factor for contacts asked again). */
+  warm_factor: number;
 };
 
 export type KeyAssumption = {
@@ -1412,6 +1437,10 @@ export type ModelProfileLaunchResult = {
   sales: number;
   /** Price charged; defaults to the candidate's price. */
   price?: number | null;
+  /** Contacts messaged directly, at most warm_network.reachable_contacts; all of them when left out. */
+  warm_sent?: number | null;
+  /** Sales from those messages, part of sales; updates the outreach rate when given. */
+  warm_sales?: number | null;
 };
 
 export type ModelProfileProduct = {

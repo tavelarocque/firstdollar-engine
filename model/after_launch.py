@@ -6,7 +6,8 @@ stream family (AFTER_LAUNCH_RUN), so the main run's draws are untouched.
 
 1. Each launched product's conversion starts from the rate its ticket uses (the
    Beta posterior behind the ticket, worth PRIOR_PSEUDO_SALES pseudo-sales
-   plus any past sales) and is updated with the observed views and sales:
+   plus any past sales) and is updated with the observed views and the sales
+   from them (``sales`` minus ``warm_sales`` when the warm sales are given):
    Beta(alpha + sales, beta + views - sales). Reported: the posterior mean,
    its central interval, the weight on the observed data
    views / (views + alpha + beta), and P(true rate >= the predicted rate).
@@ -16,29 +17,49 @@ stream family (AFTER_LAUNCH_RUN), so the main run's draws are untouched.
    p the predicted rates, so the evidence keeps its expected count when moved
    to j's rate. The same rho x views narrow the creator-level spread H, as
    past sales do.
-3. The next 30 days are re-simulated with the same engine and draw count:
-   continuing each launched product (no new build hours), and each other
-   feasible candidate,
-   whose build hours must fit the hours left after the launched products'
-   build (the 30-day budget minus their creation hours, floored at 0).
-   Direct outreach counts for every option as in the main run, times the
-   move of that product's conversion (updated mean over predicted), since
-   outreach_scale is a conversion multiplier.
-4. Verdict: "too_early" while the weight on the observed data is below
-   AFTER_LAUNCH_MIN_WEIGHT, else "keep" if continuing ranks first among the
-   options that fit, by the main ranking's rule (chance of a first sale, near
-   ties within 2 points broken by expected revenue), else "pivot".
+3. The warm channel. The launched product's predicted outreach rate per
+   contact q is its main-run outreach sales over the reachable contacts. With
+   ``warm_sales`` given, q gets a Beta update worth the same pseudo-sales:
+   (k + warm sales) / (k / q + warm sent), and every other product's outreach
+   moves by the pooled share rho of that evidence. Without it, outreach moves
+   with the product's conversion (outreach_scale is a conversion multiplier).
+   Contacts messaged for the launch are used up for that product: continuing
+   reaches only contacts not yet messaged (all of them are assumed messaged
+   when ``warm_sent`` is not given). Another product may ask them again at
+   AFTER_LAUNCH_REASK_FACTOR.
+4. The next 30 days are re-simulated with the same engine and draw count:
+   continuing each launched product (no new build hours, promo impressions x
+   AFTER_LAUNCH_REPEAT_REACH since the same audience has seen it), and each
+   other feasible candidate (fresh reach), whose build hours must fit the
+   hours left after the launched products' build (the 30-day budget minus
+   their creation hours, floored at 0).
+5. Verdict: "too_early" while the weight on the observed data is below
+   AFTER_LAUNCH_MIN_WEIGHT. Else "pivot" when the launch shows the product
+   converts below prediction (the predicted rate above the posterior's
+   AFTER_LAUNCH_INTERVAL interval) and an option that fits ranks above
+   continuing, by the main ranking's rule (chance of a first sale, near ties
+   within 2 points broken by expected revenue). Else "keep": a fresh launch
+   of another product beats continuing to an audience that has seen the
+   offer, so ranking alone is no evidence against a product that sells as
+   predicted.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .conversion import ConversionPosterior
 from .hours import creation_hours
-from .priors import AFTER_LAUNCH_CREATOR_SHARE_RANGE, DEFAULT_CONFIG, ModelConfig
+from .priors import (
+    AFTER_LAUNCH_CREATOR_SHARE_RANGE,
+    AFTER_LAUNCH_REASK_FACTOR_RANGE,
+    AFTER_LAUNCH_REPEAT_REACH_RANGE,
+    DEFAULT_CONFIG,
+    ModelConfig,
+)
 from .profile import CandidateProduct, LaunchResult, Profile
 from .simulate import (
     ProductSimulation,
@@ -49,13 +70,15 @@ from .simulate import (
     simulate_product,
     stream,
 )
+from .warm import outreach_expected_sales, warm_effect
 
 AFTER_LAUNCH_RUN = "after_launch"
+IDEA_NAME = "New download idea"
 
 
 @dataclass
 class _Launched:
-    """One launched product: its observed results and the prior its ticket used."""
+    """One launched product: its observed results and the priors its ticket used."""
 
     result: LaunchResult
     product: CandidateProduct
@@ -64,10 +87,18 @@ class _Launched:
     alpha0: float
     beta0: float
     outreach_scale: float
+    warm_rate: float  # predicted purchases per contact messaged
+    sent: float  # contacts messaged for the launch
+    sent_assumed: bool
 
     @property
     def prior_size(self) -> float:
         return self.alpha0 + self.beta0
+
+    @property
+    def social_sales(self) -> float:
+        """Sales from the promo impressions: all sales less those from direct messages, when given."""
+        return self.result.sales - (self.result.warm_sales or 0.0)
 
     @property
     def weight(self) -> float:
@@ -117,7 +148,20 @@ def _hours(h: float) -> str:
     return ("%.1f" % h).rstrip("0").rstrip(".")
 
 
-def _option(sim: ProductSimulation, config: ModelConfig, remaining: float, evidence: Tuple[float, float]) -> Dict[str, Any]:
+def price_response_top(config: ModelConfig) -> float:
+    """The price at which the calibrated price response stops (the low end of the clip binds), in whole dollars."""
+    low = float(config.price_multiplier_clip[0])
+    return float(np.floor(float(config.overall_avg_per_sale) * low ** (-1.0 / float(config.price_elasticity))))
+
+
+def _option(
+    sim: ProductSimulation,
+    config: ModelConfig,
+    remaining: float,
+    evidence: Tuple[float, float],
+    reach_factor: float,
+    warm_factor: float,
+) -> Dict[str, Any]:
     build = creation_hours(sim.product, config)
     return {
         "product": sim.product.name,
@@ -125,11 +169,14 @@ def _option(sim: ProductSimulation, config: ModelConfig, remaining: float, evide
         "p_first_sale_next_30": round(sim.p_sale, 4),
         "ev": round(sim.expected_revenue, 2),
         "expected_sales": round(float(sim.sales.mean()), 3),
+        "warm_expected_sales": round(sim.outreach_expected_sales, 3),
         "build_hours": round(build, 2),
         "feasible": bool(sim.feasible),
         "fits_remaining_hours": bool(sim.feasible and build <= remaining + 1e-9),
         "evidence_views": round(evidence[0], 1),
         "evidence_sales": round(evidence[1], 3),
+        "reach_factor": round(reach_factor, 4),
+        "warm_factor": round(warm_factor, 4),
     }
 
 
@@ -147,7 +194,12 @@ def after_launch(
         return None
     by_name = {s.product.name: s for s in sims}
     rho = float(config.after_launch_creator_share)
+    k = float(config.prior_pseudo_sales)
+    reask = float(config.after_launch_reask_factor)
+    repeat_reach = float(config.after_launch_repeat_reach)
     budget = float(profile.constraints.hours_per_week) * float(config.weeks_per_month)
+    effect = warm_effect(profile, config)
+    reachable = float(effect.reachable_contacts) if effect is not None and effect.weighted_contacts > 0 else 0.0
 
     launched: List[_Launched] = []
     for result in profile.launch_results:
@@ -158,8 +210,15 @@ def after_launch(
         posterior = main.posterior if product is main.product else simulate_product(
             profile, product, replace(config, n_draws=64), seed, run=AFTER_LAUNCH_RUN
         ).posterior
+        warm_sales_predicted = outreach_expected_sales(profile, config, price, product.type) * main.outreach_scale
+        warm_rate = warm_sales_predicted / reachable if reachable > 0 else 0.0
+        sent_assumed = result.warm_sent is None
+        sent = reachable if sent_assumed else float(result.warm_sent)
         launched.append(
-            _Launched(result, product, price, posterior.mean, posterior.alpha, posterior.beta, main.outreach_scale)
+            _Launched(
+                result, product, price, posterior.mean, posterior.alpha, posterior.beta, main.outreach_scale,
+                warm_rate, sent, sent_assumed,
+            )
         )
     launched_names = {item.result.product for item in launched}
     spent = sum(creation_hours(item.product, config) for item in launched)
@@ -170,27 +229,39 @@ def after_launch(
         constraints=replace(profile.constraints, hours_per_week=remaining / float(config.weeks_per_month)),
     )
     creator_views = rho * sum(item.result.views for item in launched)
+    # Share of the contacts already messaged for some launch (the same people for every product).
+    used = min(1.0, max(item.sent for item in launched) / reachable) if reachable > 0 else 0.0
+    warm_observed = [item for item in launched if item.result.warm_sales is not None and item.warm_rate > 0]
 
-    def evidence_for(name: str, predicted: float, own: Optional[_Launched]) -> Tuple[float, float]:
+    def evidence_for(predicted: float, own: Optional[_Launched]) -> Tuple[float, float]:
         views = sales = 0.0
         if own is not None:
-            views, sales = own.result.views, own.result.sales
+            views, sales = own.result.views, own.social_sales
         for item in launched:
             if item is own or predicted <= 0:
                 continue
             views += rho * item.result.views * item.predicted / predicted
-            sales += rho * item.result.sales
+            sales += rho * item.social_sales
         return views, sales
 
-    def updated_scale(outreach_scale: float, alpha0: float, beta0: float, evidence: Tuple[float, float]) -> float:
-        # Outreach scales with the product's conversion, as in the main run:
-        # times the move of its conversion from the prediction.
-        before = alpha0 / (alpha0 + beta0)
-        after_mean = (alpha0 + evidence[1]) / (alpha0 + beta0 + evidence[0])
-        return outreach_scale * after_mean / before if before > 0 else outreach_scale
+    def warm_move(posterior: ConversionPosterior, evidence: Tuple[float, float], own: Optional[_Launched]) -> float:
+        """How far the launch moved this product's outreach rate (1 = as predicted)."""
+        if warm_observed:
+            # Beta(k, k / q - k) on purchases per contact; the pooled evidence
+            # moved to this product's rate leaves q out of the ratio.
+            hits = k + sum((1.0 if item is own else rho) * item.result.warm_sales for item in warm_observed)
+            trials = k + sum((1.0 if item is own else rho) * item.sent * item.warm_rate for item in warm_observed)
+            return hits / trials
+        before = posterior.alpha / (posterior.alpha + posterior.beta)
+        after_mean = (posterior.alpha + evidence[1]) / (posterior.alpha + posterior.beta + evidence[0])
+        return after_mean / before if before > 0 else 1.0
 
     def resimulate(
-        product: CandidateProduct, evidence: Tuple[float, float], outreach_scale: float, within: Optional[Profile] = None
+        product: CandidateProduct,
+        evidence: Tuple[float, float],
+        outreach_scale: float,
+        reach_factor: float = 1.0,
+        within: Optional[Profile] = None,
     ) -> ProductSimulation:
         return simulate_product(
             after if within is None else within,
@@ -201,7 +272,18 @@ def after_launch(
             outreach_scale=outreach_scale,
             evidence=evidence,
             creator_extra_viewers=creator_views,
+            reach_factor=reach_factor,
         )
+
+    fresh_contacts = (1.0 - used) + used * reask
+
+    def score_new(
+        product: CandidateProduct, posterior: ConversionPosterior, base_scale: float, within: Optional[Profile] = None
+    ) -> Tuple[ProductSimulation, Tuple[float, float], float]:
+        """An alternative (or a new idea): fresh reach, contacts asked again at the re-ask factor."""
+        evidence = evidence_for(posterior.mean, None)
+        warm_factor = warm_move(posterior, evidence, None) * fresh_contacts
+        return resimulate(product, evidence, base_scale * warm_factor, 1.0, within), evidence, warm_factor
 
     draws = int(config.after_launch_posterior_draws)
     tail = (1.0 - float(config.after_launch_interval)) / 2.0
@@ -209,9 +291,22 @@ def after_launch(
     continues: List[Tuple[ProductSimulation, Dict[str, Any], _Launched]] = []
     for item in launched:
         r = item.result
-        alpha, beta = item.alpha0 + r.sales, item.beta0 + r.views - r.sales
+        alpha, beta = item.alpha0 + item.social_sales, item.beta0 + r.views - item.social_sales
         rates = _beta_draws(alpha, beta, draws, seed, r.product)
         low, high = np.quantile(rates, [tail, 1.0 - tail])
+        evidence = evidence_for(item.predicted, item)
+        main_posterior = by_name[r.product].posterior
+        own_move = warm_move(main_posterior, evidence, item)
+        warm_block = None
+        if reachable > 0:
+            warm_block = {
+                "sent": item.sent,
+                "sent_assumed": item.sent_assumed,
+                "sales": r.warm_sales,
+                "predicted_rate": _sig(item.warm_rate),
+                "expected_sales": round(item.warm_rate * item.sent, 2),
+                "posterior_rate": _sig(item.warm_rate * own_move) if r.warm_sales is not None else None,
+            }
         launched_out.append(
             {
                 "product": r.product,
@@ -220,7 +315,7 @@ def after_launch(
                     "views": r.views,
                     "sales": r.sales,
                     "price": round(item.price, 2),
-                    "rate": _sig(r.sales / r.views),
+                    "rate": _sig(item.social_sales / r.views),
                     "expected_sales": round(item.predicted * r.views, 2),
                 },
                 "predicted_rate": _sig(item.predicted),
@@ -231,21 +326,21 @@ def after_launch(
                 },
                 "weight_on_observed": round(item.weight, 4),
                 "p_rate_at_least_predicted": round(float(np.mean(rates >= item.predicted)), 4),
+                "warm": warm_block,
             }
         )
-        evidence = evidence_for(r.product, item.predicted, item)
-        scale = updated_scale(item.outreach_scale, item.alpha0, item.beta0, evidence)
-        sim = resimulate(_continued(item.product, config), evidence, scale)
-        continues.append((sim, _option(sim, config, remaining, evidence), item))
+        # Continuing: only contacts not yet messaged, and the audience has seen it once.
+        unused = max(0.0, 1.0 - item.sent / reachable) if reachable > 0 else 0.0
+        warm_factor = own_move * unused
+        sim = resimulate(_continued(item.product, config), evidence, item.outreach_scale * warm_factor, repeat_reach)
+        continues.append((sim, _option(sim, config, remaining, evidence, repeat_reach, warm_factor), item))
 
     alternatives: List[Tuple[ProductSimulation, Dict[str, Any]]] = []
     for main in sims:
         if main.product.name in launched_names:
             continue
-        evidence = evidence_for(main.product.name, main.posterior.mean, None)
-        scale = updated_scale(main.outreach_scale, main.posterior.alpha, main.posterior.beta, evidence)
-        sim = resimulate(main.product, evidence, scale)
-        alternatives.append((sim, _option(sim, config, remaining, evidence)))
+        sim, evidence, warm_factor = score_new(main.product, main.posterior, main.outreach_scale)
+        alternatives.append((sim, _option(sim, config, remaining, evidence, 1.0, warm_factor)))
 
     rule = replace(config, ranking_metric="p_sale")
     eligible = [c[0] for c in continues] + [sim for sim, row in alternatives if row["fits_remaining_hours"]]
@@ -263,9 +358,12 @@ def after_launch(
     lead = max(launched, key=lambda item: item.weight)
     r = kept.result
     observed = "%s sale%s on %s views over %d day%s; we expected about %s." % (
-        _count(r.sales), "" if r.sales == 1 else "s", _count(r.views), r.days, "" if r.days == 1 else "s",
-        _about(kept.predicted * r.views),
+        _count(kept.social_sales), "" if kept.social_sales == 1 else "s", _count(r.views), r.days,
+        "" if r.days == 1 else "s", _about(kept.predicted * r.views),
     )
+    if r.warm_sales is not None and kept.warm_rate > 0:
+        observed += " %s of %s contacts messaged bought; we expected about %s." % (
+            _count(r.warm_sales), _count(kept.sent), _about(kept.warm_rate * kept.sent))
     p_at_least = next(row["p_rate_at_least_predicted"] for row in launched_out if row["product"] == r.product)
     chance = "Chance %s converts as well as predicted: %s." % (r.product, _pct(p_at_least))
     if lead.weight < float(config.after_launch_min_weight):
@@ -275,10 +373,18 @@ def after_launch(
         reason = "%s Too early to judge: the launch data carries %s of the weight and a verdict needs %s. " \
             "Keep promoting %s and rerun after about %s more views." % (
                 observed, _pct(lead.weight), _pct(w_min), lead.result.product, _count(more))
-    elif best_alternative is None or order[0] is best_continue:
-        # Keep when continuing ranks first, or when no other product fits.
+    elif best_alternative is None or order[0] is best_continue or p_at_least >= tail:
+        # Keep when continuing ranks first, when no other product fits, or when
+        # the launch gives no evidence the product converts below prediction.
         verdict, switch_to = "keep", None
-        if best_alternative is not None:
+        if best_alternative is not None and order[0] is not best_continue:
+            versus = "the launch gives no evidence it converts below prediction (the predicted rate is inside " \
+                "the %s%% interval), so a fresh launch of %s (%s against %s for continuing to an audience " \
+                "that has seen it) is no reason to drop it" % (
+                    _count(100 * float(config.after_launch_interval)), best_alternative.product.name,
+                    _pct(best_alternative.p_sale), _pct(kept_sim.p_sale))
+            reason = "%s %s Keep going with %s: %s." % (observed, chance, r.product, versus)
+        elif best_alternative is not None:
             versus = "against %s for the best alternative that fits your remaining %s hours (%s)" % (
                 _pct(best_alternative.p_sale), _hours(remaining), best_alternative.product.name)
             if abs(shown_chance(kept_sim.p_sale) - shown_chance(best_alternative.p_sale)) <= near_tie_units(rule):
@@ -286,11 +392,12 @@ def after_launch(
                     _count(kept_sim.expected_revenue), _count(best_alternative.expected_revenue))
         else:
             versus = "and no other product fits your remaining %s hours" % _hours(remaining)
-        reason = "%s %s Keep going with %s: %s chance of a sale in the next 30 days, %s." % (
-            observed, chance, r.product, _pct(kept_sim.p_sale), versus)
+        if best_alternative is None or order[0] is best_continue:
+            reason = "%s %s Keep going with %s: %s chance of a sale in the next 30 days, %s." % (
+                observed, chance, r.product, _pct(kept_sim.p_sale), versus)
     else:
         verdict = "pivot"
-        switch_to = best_alternative.product.name if best_alternative is not None else None
+        switch_to = best_alternative.product.name
         reason = "%s %s Switching to %s: %s chance of a first sale in the next 30 days, fits your remaining " \
             "%s hours (continuing %s: %s)." % (
                 observed, chance, switch_to, _pct(best_alternative.p_sale), _hours(remaining), r.product,
@@ -298,10 +405,7 @@ def after_launch(
 
     pivot_brief = None
     if verdict == "pivot":
-        pivot_brief = _pivot_brief(
-            after, sims, config, kept, remaining,
-            lambda product, predicted: evidence_for(product, predicted, None), updated_scale, resimulate,
-        )
+        pivot_brief = _pivot_brief(after, sims, config, kept, remaining, score_new)
 
     return {
         "launched": launched_out,
@@ -321,14 +425,16 @@ def after_launch(
             "The next 30 days run on the hours left after the launched product's build: %s of %s hours. "
             "Continuing needs no new build hours; another product must fit its build into the hours left."
             % (_hours(remaining), _hours(budget)),
-            "Direct outreach counts for every option, as in the main run, scaled by how far the launch "
-            "evidence moved that product's conversion from its prediction.",
+            "Contacts messaged for the launch are used up for that product (all reachable contacts unless "
+            "warm_sent says otherwise); another product may ask them again at %g of the first ask (ASSUMPTION, "
+            "range %g to %g, direction from Leskovec, Adamic and Huberman 2007). With warm_sales the outreach "
+            "rate is updated from them, else it moves with the product's conversion."
+            % (reask, AFTER_LAUNCH_REASK_FACTOR_RANGE[0], AFTER_LAUNCH_REASK_FACTOR_RANGE[1]),
+            "Continuing reaches the same audience again: its promo impressions count at %g (ASSUMPTION, not "
+            "measured, range %g to %g; the likeliest buyers already saw the launch). Other products get fresh "
+            "reach." % (repeat_reach, AFTER_LAUNCH_REPEAT_REACH_RANGE[0], AFTER_LAUNCH_REPEAT_REACH_RANGE[1]),
         ],
     }
-
-
-
-IDEA_NAME = "New download idea"
 
 
 def _main_segment(profile: Profile) -> str:
@@ -339,24 +445,33 @@ def _main_segment(profile: Profile) -> str:
     return max(segments, key=lambda seg: seg.share).name
 
 
-def _pivot_brief(after, sims, config, flopped, remaining, evidence_for, updated_scale, resimulate) -> Dict[str, Any]:
+def _pivot_brief(
+    after: Profile,
+    sims: List[ProductSimulation],
+    config: ModelConfig,
+    flopped: _Launched,
+    remaining: float,
+    score_new: Callable[..., Tuple[ProductSimulation, Tuple[float, float], float]],
+) -> Dict[str, Any]:
     """What the next idea needs: hours, a price ceiling for a 50% chance, and what to change.
 
     The price ceiling is for a new download with the candidates' average fit,
-    aimed at the main segment, scored under the revised beliefs exactly as an
-    alternative is: the pooled launch evidence, the narrowed creator spread,
-    and direct outreach at its scale. Bisection on log price over the
-    surface's price clamp; one product name, so every price shares draws.
+    aimed at the main segment, scored exactly as an alternative is (pooled
+    launch evidence, narrowed creator spread, fresh reach, contacts asked
+    again at the re-ask factor). Bisection on log price from the low end of
+    the surface's price clamp up to where the calibrated price response stops
+    (price_response_top); one product name, so every price shares draws.
     """
     segment = _main_segment(after)
     fit = float(np.mean([c.fit_score for c in after.candidates]))
     pool = [s for s in sims if s.feasible and s.within_budget] if config.budget_binds else [s for s in sims if s.feasible]
     pool = pool or [s for s in sims if s.feasible]
 
-    def multiplier(sim: ProductSimulation) -> float:
-        return sim.posterior.mean / (sim.posterior.base_conversion * sim.posterior.price_factor)
+    def multiplier(posterior: ConversionPosterior) -> float:
+        # As simulate.outreach_scales: the conversion multiplier without price.
+        return posterior.mean / (posterior.base_conversion * posterior.price_factor)
 
-    average = float(np.mean([multiplier(s) for s in pool])) if pool else 0.0
+    average = float(np.mean([multiplier(s.posterior) for s in pool])) if pool else 0.0
     profile = replace(after, candidates=list(after.candidates) + [
         CandidateProduct(name=IDEA_NAME, type="download", target_segment=segment, thesis="", fit_score=fit)
     ])
@@ -364,18 +479,11 @@ def _pivot_brief(after, sims, config, flopped, remaining, evidence_for, updated_
     def chance(price: float) -> float:
         idea = replace(profile.candidates[-1], price=float(price))
         prior = simulate_product(profile, idea, replace(config, n_draws=64), 0, run=AFTER_LAUNCH_RUN).posterior
-        evidence = evidence_for(IDEA_NAME, prior.mean)
-        base_scale = multiplier_of(prior) / average if average > 0 else 0.0
-        scale = updated_scale(base_scale, prior.alpha, prior.beta, evidence)
-        return resimulate_in(profile, idea, evidence, scale).p_sale
+        base_scale = multiplier(prior) / average if average > 0 else 0.0
+        return score_new(idea, prior, base_scale, profile)[0].p_sale
 
-    def multiplier_of(posterior) -> float:
-        return posterior.mean / (posterior.base_conversion * posterior.price_factor)
-
-    def resimulate_in(profile_with_idea, idea, evidence, scale):
-        return resimulate(idea, evidence, scale, profile_with_idea)
-
-    low, high = (float(v) for v in config.surface_price_clamp)
+    low = float(config.surface_price_clamp[0])
+    high = min(float(config.surface_price_clamp[1]), price_response_top(config))
     if chance(low) < 0.5:
         ceiling = None
     elif chance(high) >= 0.5:
@@ -403,7 +511,7 @@ def _pivot_brief(after, sims, config, flopped, remaining, evidence_for, updated_
     if ceiling is None:
         price_text = "no new download reaches a 50%% chance of a first sale even at $%s" % _count(low)
     elif ceiling >= high:
-        price_text = "at any price up to $%s (price is not what holds it back)" % _count(high)
+        price_text = "price is not what holds it back in the range the model covers (up to $%s)" % _count(high)
     else:
         price_text = "priced at $%s or less" % _count(ceiling)
     brief = "Next idea: %s, %s, and change the format, price or audience from %s." % (
@@ -411,6 +519,7 @@ def _pivot_brief(after, sims, config, flopped, remaining, evidence_for, updated_
     return {
         "remaining_hours": round(remaining, 2),
         "max_price_for_50pct": ceiling,
+        "max_price_searched": high,
         "idea": {"type": "download", "fit_score": round(fit, 4), "target_segment": segment},
         "must_differ_from": differ,
         "brief": brief,

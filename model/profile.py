@@ -123,13 +123,20 @@ class Constraints:
 
 @dataclass(frozen=True)
 class LaunchResult:
-    """What one product did after launch: ``sales`` from ``views`` promo impressions over ``days``."""
+    """What one product did after launch: ``sales`` from ``views`` promo impressions over ``days``.
+
+    ``warm_sent`` is how many contacts were messaged directly and
+    ``warm_sales`` how many of ``sales`` came from those messages; both
+    optional, and only with a warm network.
+    """
 
     product: str
     days: int
     views: float
     sales: float
     price: Optional[float] = None
+    warm_sent: Optional[float] = None
+    warm_sales: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -760,7 +767,10 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
 
 
 def _parse_launch_results(
-    data: Any, candidates: List[CandidateProduct], problems: List[str]
+    data: Any,
+    candidates: List[CandidateProduct],
+    problems: List[str],
+    warm_network: Optional[WarmNetwork] = None,
 ) -> Optional[List[LaunchResult]]:
     """The optional launch_results list: one entry per launched candidate."""
     if data is None:
@@ -801,10 +811,46 @@ def _parse_launch_results(
         if views is not None and sales is not None and sales > views:
             problems.append("%s.sales (%g) cannot exceed %s.views (%g)" % (path, sales, path, views))
         price = _number(item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True)
+        warm_sent = _number(item, "warm_sent", path, problems, required=False, minimum=0)
+        warm_sales = _number(item, "warm_sales", path, problems, required=False, minimum=0)
+        for key, value in (("warm_sent", warm_sent), ("warm_sales", warm_sales)):
+            if value is not None and value != int(value):
+                problems.append("%s.%s must be a whole number, got %g" % (path, key, value))
+        if warm_sent is not None or warm_sales is not None:
+            contacts = 0 if warm_network is None else warm_network.reachable_contacts
+            if contacts <= 0:
+                problems.append(
+                    "%s.warm_sent and warm_sales need warm_network.reachable_contacts: add the warm network "
+                    "or leave them out" % path
+                )
+            elif warm_sent is not None and warm_sent > contacts:
+                problems.append(
+                    "%s.warm_sent (%g) cannot exceed warm_network.reachable_contacts (%d)" % (path, warm_sent, contacts)
+                )
+        if warm_sales is not None:
+            if sales is not None and warm_sales > sales:
+                problems.append("%s.warm_sales (%g) cannot exceed %s.sales (%g)" % (path, warm_sales, path, sales))
+            if warm_sent is not None and warm_sales > warm_sent:
+                problems.append(
+                    "%s.warm_sales (%g) cannot exceed %s.warm_sent (%g)" % (path, warm_sales, path, warm_sent)
+                )
+            elif warm_sent is None and warm_network is not None and warm_sales > warm_network.reachable_contacts:
+                problems.append(
+                    "%s.warm_sales (%g) cannot exceed warm_network.reachable_contacts (%d)"
+                    % (path, warm_sales, warm_network.reachable_contacts)
+                )
         if len(problems) > count_before or product is None:
             continue
         results.append(
-            LaunchResult(product=product.strip(), days=int(days), views=float(views), sales=float(sales), price=price)
+            LaunchResult(
+                product=product.strip(),
+                days=int(days),
+                views=float(views),
+                sales=float(sales),
+                price=price,
+                warm_sent=None if warm_sent is None else float(warm_sent),
+                warm_sales=None if warm_sales is None else float(warm_sales),
+            )
         )
     return results or None
 
@@ -979,7 +1025,7 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
     candidates = _parse_candidates(
         data.get("candidate_products"), audience, problems, warnings, experience
     )
-    launch_results = _parse_launch_results(data.get("launch_results"), candidates, problems)
+    launch_results = _parse_launch_results(data.get("launch_results"), candidates, problems, warm_network)
     as_of_year = None
     if data.get("as_of") is not None:
         when = parse_date(data["as_of"]) if isinstance(data["as_of"], str) else None

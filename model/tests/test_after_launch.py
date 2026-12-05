@@ -54,6 +54,10 @@ def test_good_launch_keeps_and_flop_pivots():
     flop = run_model(load_profile(FLOP), DEMO, seed=42)["after_launch"]
     assert flop["verdict"] == "pivot" and flop["switch_to"] == "45-Minute Family Meal Prep system"
     assert flop["launched"][0]["p_rate_at_least_predicted"] < 0.01
+    # A launch that sells as predicted is kept even though a fresh launch of Meal Prep ranks higher.
+    assert good["launched"][0]["p_rate_at_least_predicted"] > 0.1
+    assert good["alternatives"][0]["p_first_sale_next_30"] > good["continue"]["p_first_sale_next_30"]
+    assert "no evidence it converts below prediction" in good["reason"]
     assert "Switching to 45-Minute Family Meal Prep system" in flop["reason"]
     # Same views: the flop's posterior sits far below the good launch's.
     assert flop["launched"][0]["posterior"]["mean"] < 0.5 * good["launched"][0]["posterior"]["mean"]
@@ -133,7 +137,7 @@ def test_block_is_json_and_names_its_assumptions():
     block = report["after_launch"]
     assert json.loads(json.dumps(block)) == block
     assert block["creator_share"] == 0.45 and block["min_weight"] == 0.25
-    assert len(block["assumptions"]) == 3
+    assert len(block["assumptions"]) == 4
     assert "AFTER LAUNCH: PIVOT" in report["summary"]
 
 
@@ -150,8 +154,9 @@ def test_pivot_brief_only_on_a_pivot():
     assert brief["idea"]["type"] == "download" and brief["idea"]["target_segment"] == "Busy professionals who want to stay fit"
     assert brief["brief"].startswith("Next idea: under 7.6 hours, ")
     assert brief["brief"].endswith("change the format, price or audience from The 4-Hour Banker Program.")
-    # Marcus's reach and warm network keep even a $500 download above 50%: the ceiling is the top of the range.
-    assert brief["max_price_for_50pct"] == 500.0 and "at any price up to $500" in brief["brief"]
+    # Marcus's reach keeps a download above 50% up to where the calibrated price response stops (about $212).
+    assert brief["max_price_searched"] == 212.0 and brief["max_price_for_50pct"] == 212.0
+    assert "price is not what holds it back in the range the model covers (up to $212)" in brief["brief"]
     assert run_model(load_profile(GOOD), DEMO, seed=42)["after_launch"]["pivot_brief"] is None
     tiny = marcus_with([{"product": BANKER, "days": 3, "views": 200, "sales": 1}])
     assert run_model(tiny, FAST, seed=42)["after_launch"]["pivot_brief"] is None
@@ -173,16 +178,27 @@ def smaller_marcus_flop(reach_scale, views_scale=1.0):
     return run_model(parse_profile(raw), DEMO, seed=42)["after_launch"]
 
 
+def test_too_little_evidence_against_the_product_keeps_it():
+    # A fifth of the reach and no sales on the predicted views: the predicted
+    # rate stays inside the 80% interval, so the product is kept although an
+    # alternative ranks higher.
+    block = smaller_marcus_flop(0.2)
+    assert block["launched"][0]["p_rate_at_least_predicted"] >= 0.1
+    assert block["verdict"] == "keep" and block["pivot_brief"] is None
+    assert block["alternatives"][0]["p_first_sale_next_30"] > block["continue"]["p_first_sale_next_30"]
+
+
 def test_price_ceiling_inside_the_range_and_none_when_out_of_reach():
     block = smaller_marcus_flop(0.5)
     assert block["verdict"] == "pivot"
     ceiling = block["pivot_brief"]["max_price_for_50pct"]
-    assert 5 < ceiling < 500 and ceiling == int(ceiling)
+    assert 5 < ceiling < 212 and ceiling == int(ceiling)
     assert ("priced at $%d or less" % ceiling) in block["pivot_brief"]["brief"]
     # A deeper flop (twice the views, still no sales) can only lower the ceiling.
     deeper = smaller_marcus_flop(0.5, views_scale=2.0)["pivot_brief"]["max_price_for_50pct"]
     assert deeper is None or deeper <= ceiling
-    none = smaller_marcus_flop(0.2)["pivot_brief"]
+    # A fifth of the reach and twice the predicted views with no sales: out of reach at any price.
+    none = smaller_marcus_flop(0.2, views_scale=2.0)["pivot_brief"]
     assert none["max_price_for_50pct"] is None and "even at $5" in none["brief"]
 
 
@@ -211,3 +227,57 @@ def test_a_candidate_added_after_launch_is_scored_with_the_revised_creator_rate(
         alone, _, _ = run(sales, unpooled)
         assert alone["evidence_views"] == 0 and alone["evidence_sales"] == 0
         assert direction * (row["expected_sales"] - alone["expected_sales"]) > 0
+
+
+def test_continue_after_a_zero_sale_launch_is_below_the_alternative():
+    flop = run_model(load_profile(FLOP), DEMO, seed=42)["after_launch"]
+    top = next(row for row in flop["alternatives"] if row["fits_remaining_hours"])
+    assert flop["continue"]["p_first_sale_next_30"] < 0.6
+    assert flop["continue"]["p_first_sale_next_30"] < top["p_first_sale_next_30"] - 0.25
+    # Continuing reaches an audience that has seen the offer; the alternative gets fresh reach.
+    assert flop["continue"]["reach_factor"] == priors.AFTER_LAUNCH_REPEAT_REACH and top["reach_factor"] == 1.0
+
+
+def test_no_warm_sales_from_contacts_messaged_lowers_the_warm_rate():
+    def launched(warm_sales):
+        result = {"product": BANKER, "days": 7, "views": 52_378, "sales": warm_sales + 5, "warm_sent": 60,
+                  "warm_sales": warm_sales}
+        return run_model(marcus_with([result]), DEMO, seed=42)["after_launch"]
+
+    none, some = launched(0), launched(6)
+    warm = none["launched"][0]["warm"]
+    assert warm["sent"] == 60 and not warm["sent_assumed"] and warm["sales"] == 0
+    assert warm["posterior_rate"] < warm["predicted_rate"]
+    assert some["launched"][0]["warm"]["posterior_rate"] > some["launched"][0]["warm"]["predicted_rate"]
+    # Pooled at rho: the alternatives' outreach moves the same way, less far.
+    meal = lambda block: next(r for r in block["alternatives"] if r["product"].startswith("45-Minute"))
+    assert meal(none)["warm_factor"] < meal(some)["warm_factor"]
+    k = priors.PRIOR_PSEUDO_SALES
+    own = warm["posterior_rate"] / warm["predicted_rate"]
+    assert own == pytest.approx(k / (k + warm["expected_sales"]), rel=2e-3)
+    reask_and_pool = (k / (k + 0.45 * warm["expected_sales"])) * priors.AFTER_LAUNCH_REASK_FACTOR
+    assert meal(none)["warm_factor"] == pytest.approx(reask_and_pool, rel=2e-3)
+
+
+def test_continue_gets_no_fresh_warm_sales_from_contacts_already_messaged():
+    flop = run_model(load_profile(FLOP), DEMO, seed=42)["after_launch"]
+    assert flop["launched"][0]["warm"]["sent_assumed"] and flop["launched"][0]["warm"]["sent"] == 60
+    assert flop["continue"]["warm_factor"] == 0 and flop["continue"]["warm_expected_sales"] == 0
+    # Half the contacts messaged: continuing can still ask the other half.
+    half = run_model(marcus_with([{"product": BANKER, "days": 7, "views": 52_378, "sales": 0, "warm_sent": 30}]),
+                     DEMO, seed=42)["after_launch"]
+    assert half["continue"]["warm_expected_sales"] > 0
+    assert any(row["warm_factor"] > 0 for row in flop["alternatives"])
+
+
+def test_warm_fields_are_validated():
+    with pytest.raises(ProfileError) as bad:
+        marcus_with([{"product": BANKER, "days": 7, "views": 1000, "sales": 2, "warm_sent": 61, "warm_sales": 3}])
+    problems = " ".join(bad.value.problems)
+    assert "cannot exceed warm_network.reachable_contacts" in problems and "warm_sales (3) cannot exceed" in problems
+    raw = json.loads(MARCUS.read_text())
+    raw.pop("warm_network")
+    raw["launch_results"] = [{"product": BANKER, "days": 7, "views": 1000, "sales": 0, "warm_sent": 5}]
+    with pytest.raises(ProfileError) as none:
+        parse_profile(raw)
+    assert any("need warm_network" in p for p in none.value.problems)

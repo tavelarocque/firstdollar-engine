@@ -664,6 +664,40 @@ AFTER_LAUNCH_INTERVAL: float = 0.80
 # SETTING: posterior draws for that interval and for P(rate >= predicted).
 AFTER_LAUNCH_POSTERIOR_DRAWS: int = 100_000
 
+# ASSUMPTION: second ask to the same contacts for a different product, as a
+# share of the first ask's yield, 0.5, documented range 0.3 to 0.8. Contacts
+# messaged for the launch may be asked again for another product at this
+# factor; continuing the same product gets no fresh sales from them. No study
+# measures asking friends to buy a second product: 0.5 reflects a short gap
+# and the social cost of re-asking friends.
+# - Adena and Huck 2019, "Giving once, giving twice"
+#   (https://discovery-pp.ucl.ac.uk/10068574/1/Huck_ii17-305r2_edited.pdf):
+#   year-2 non-donors gave at about 0.8 to 1.1x the first-ask rate, but they
+#   were strangers asked a year apart; the top of the range.
+# - Damgaard and Gravert, "The hidden costs of nudging"
+#   (https://repec.econ.au.dk/repec/afn/wp/16/wp16_03.pdf): reminders raised
+#   unsubscribes from 2.14% to 3.67%, a relationship cost of asking again.
+# - Leskovec, Adamic and Huberman 2007, "The dynamics of viral marketing"
+#   (https://arxiv.org/abs/physics/0509039): recommendations between the same
+#   two people lose effect after 2 to 3; the direction only.
+AFTER_LAUNCH_REASK_FACTOR: float = 0.5
+AFTER_LAUNCH_REASK_FACTOR_RANGE: Tuple[float, float] = (0.3, 0.8)
+# SOURCED (indirect): promo impressions when continuing the launched product,
+# as a share of a fresh launch's, 0.4, documented range 0.25 to 0.6. The same
+# audience has already seen the offer, and the likeliest buyers saw the
+# launch. Other products get full fresh reach (new product, new hook).
+# - Damgaard and Gravert, "The hidden costs of nudging"
+#   (https://repec.econ.au.dk/repec/afn/wp/16/wp16_03.pdf): a reminder 7 days
+#   after the first ask raised giving from 0.35% to 0.53%, about half the
+#   first ask's yield, with a deadline.
+# - Mailchimp, "The value of a resend campaign, by the numbers"
+#   (https://mailchimp.com/resources/the-value-of-a-resend-campaign-by-the-numbers/):
+#   resending to non-openers added about a third of the original opens.
+# Set below 0.5 because a second month has no new deadline and reaches people
+# who already saw the offer.
+AFTER_LAUNCH_REPEAT_REACH: float = 0.4
+AFTER_LAUNCH_REPEAT_REACH_RANGE: Tuple[float, float] = (0.25, 0.6)
+
 # ---------------------------------------------------------------------------
 # DECISION SURFACE (reported for the #1 product, not used in the ranking)
 # ---------------------------------------------------------------------------
@@ -1188,6 +1222,8 @@ class ModelConfig:
     after_launch_min_weight: float = AFTER_LAUNCH_MIN_WEIGHT
     after_launch_interval: float = AFTER_LAUNCH_INTERVAL
     after_launch_posterior_draws: int = AFTER_LAUNCH_POSTERIOR_DRAWS
+    after_launch_reask_factor: float = AFTER_LAUNCH_REASK_FACTOR
+    after_launch_repeat_reach: float = AFTER_LAUNCH_REPEAT_REACH
     stability_runs: int = STABILITY_RUNS
     stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
     stability_experience_range: float = STABILITY_EXPERIENCE_RANGE
