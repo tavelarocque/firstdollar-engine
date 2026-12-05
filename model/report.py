@@ -476,7 +476,9 @@ def build_ticket(
         key_risk = sim.product.key_risk
         notes.append("Model risk: " + model_risk)
     sanity = sanity_band(post.mean if sim.feasible else 0.0, config)
-    # With no promo impressions the per-impression band has nothing to check.
+    if sim.reach_centre <= 0:
+        # No promo impressions: no purchases per 1,000 impressions to report or check.
+        sanity["purchases_per_1000"] = None
     flag = sanity_flag(sim.product.name, sanity) if sim.feasible and sim.reach_centre > 0 else None
     if flag:
         notes.append(flag)

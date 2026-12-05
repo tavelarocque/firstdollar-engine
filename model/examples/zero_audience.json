@@ -34,8 +34,10 @@
   "warm_network": {
     "known_personally_share": 1.0,
     "reachable_contacts": 40,
+    "close_contacts": 12,
+    "acquaintance_contacts": 20,
     "source": "interview",
-    "notes": "Friends, former colleagues and freelancer clients she could message directly."
+    "notes": "40 people she could message directly: 12 close (friends and family), 20 acquaintances (former colleagues, neighbours), and 8 freelancer clients not split by tie strength. Weighted: 12 x 2 + 20 x 0.5 + 8 x 1 = 42."
   },
   "skills": [
     {

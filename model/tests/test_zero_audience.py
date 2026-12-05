@@ -17,9 +17,13 @@ ZERO = Path(__file__).resolve().parents[1] / "examples" / "zero_audience.json"
 FAST = ModelConfig(stability=False)
 
 
-def zero_profile(contacts=40, followers=0, avg_views=None):
+def zero_profile(contacts=None, followers=0, avg_views=None):
+    """The example; with ``contacts`` set, that many contacts at the central rate (no tie split)."""
     raw = json.loads(ZERO.read_text())
-    raw["warm_network"]["reachable_contacts"] = contacts
+    if contacts is not None:
+        raw["warm_network"]["reachable_contacts"] = contacts
+        raw["warm_network"].pop("close_contacts", None)
+        raw["warm_network"].pop("acquaintance_contacts", None)
     raw["audience"]["followers"] = followers
     raw["audience"]["avg_views_per_post"] = avg_views
     return parse_profile(raw)
@@ -130,3 +134,21 @@ def test_warm_channel_has_its_own_smaller_spread_from_the_same_creator_draw():
     assert creator_sigma_warm(0, sales, DEFAULT_CONFIG) == pytest.approx(1.0 * (1 - w))
     ranged = {parameter_name(p): r for p, r in ranged_parameters(profile, DEFAULT_CONFIG)}
     assert ranged["creator_sigma_warm"] == (0.6, 1.6)
+
+
+def test_sanity_rate_is_null_without_promo_impressions():
+    report = run_model(zero_profile(), FAST, seed=42)
+    for ticket in report["tickets"]:
+        assert ticket["sanity"]["purchases_per_1000"] is None
+        assert ticket["sanity"]["cold_traffic"] == 0.01 and ticket["sanity"]["warm_email"] == 186
+    with_views = run_model(zero_profile(followers=300, avg_views=150), FAST, seed=42)
+    assert all(t["sanity"]["purchases_per_1000"] > 0 for t in with_views["tickets"] if t["feasible"])
+
+
+def test_example_carries_a_tie_strength_split():
+    from model.warm import weighted_contacts
+
+    network = zero_profile().warm_network
+    assert (network.reachable_contacts, network.close_contacts, network.acquaintance_contacts) == (40, 12, 20)
+    assert network.unspecified_contacts == 8
+    assert weighted_contacts(network) == pytest.approx(12 * 2.0 + 20 * 0.5 + 8 * 1.0)
