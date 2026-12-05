@@ -495,12 +495,12 @@ def budget_text(constraints):
 def render_factor(factor):
     score = factor["score"]
     whisker = range_text = ""
-    title = "%.2f" % score
+    title = "%s: %.2f" % (factor["name"], score)
     if factor["low"] is not None:
         left = 100.0 * factor["low"]
         width = max(0.0, 100.0 * (factor["high"] - factor["low"]))
         whisker = '<span class="whisker" style="left:%.2f%%;width:%.2f%%"></span>' % (left, width)
-        title = "%.2f, range %.2f to %.2f" % (score, factor["low"], factor["high"])
+        title = "%s: %.2f, range %.2f to %.2f" % (factor["name"], score, factor["low"], factor["high"])
         range_text = '<span class="f-range">%.2f to %.2f</span>' % (factor["low"], factor["high"])
     flag = '<span class="f-flag">thin evidence</span>' if factor["insufficient"] else ""
     quote = ""
@@ -513,7 +513,7 @@ def render_factor(factor):
     return (
         '<div class="factor"><div class="f-row">'
         '<span class="f-name"%s>%s%s</span>'
-        '<span class="f-track" title="%s"><span class="f-fill" style="width:%.2f%%"></span>%s</span>'
+        '<span class="f-track" data-tip="%s"><span class="f-fill" style="width:%.2f%%"></span>%s</span>'
         '<span class="f-val"><b>%.2f</b>%s</span>'
         '</div>%s</div>'
     ) % (basis, esc(factor["name"]), flag, esc(title), 100.0 * score, whisker, score, range_text, quote)
@@ -525,14 +525,14 @@ def render_factors(factors):
         return ""
     hint_bits = ["each factor is scored 0 to 1"]
     if any(f["low"] is not None for f in factors):
-        hint_bits.append("the white line under a bar is its error bar")
+        hint_bits.append("the line under a bar is its error bar")
     if any(f["quotes"] for f in factors):
         hint_bits.append("the quote is the evidence behind the score")
     return (
         '<section class="block factors-block">'
         '<div class="strip"><span>Factor sheet</span><span>%s</span></div>'
-        '<div class="factors">%s</div></section>'
-    ) % (esc(", ".join(hint_bits)), "".join(render_factor(f) for f in factors))
+        '<div class="factors%s">%s</div></section>'
+    ) % (esc(", ".join(hint_bits)), " fit" if len(factors) <= 8 else "", "".join(render_factor(f) for f in factors))
 
 
 def render_header(report, profile, niche):
@@ -939,9 +939,10 @@ def render_demographics(audience, top_countries=5):
     blocks = []
     for group_title, pairs in groups:
         rows = "".join(
-            '<div class="drow"><span class="d-label">%s</span>'
+            '<div class="drow" data-tip="%s: %s"><span class="d-label">%s</span>'
             '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
-            '<span class="d-val">%s</span></div>' % (esc(label), 100.0 * share / top, fmt_pct(share))
+            '<span class="d-val">%s</span></div>' % (
+                esc(label), fmt_pct(share), esc(label), 100.0 * share / top, fmt_pct(share))
             for label, share in pairs
         )
         blocks.append('<div class="dgroup"><div class="dg-title">%s</div>%s</div>' % (esc(group_title), rows))
@@ -1116,7 +1117,8 @@ def render_warm_cards(report, profile, zero):
             weight = warm["ties"].get(key)
             tag = ' <i>%sx</i>' % ("%g" % weight) if is_number(weight) else ""
             rows.append(
-                '<div class="drow"><span class="d-label">%s%s</span>'
+                ('<div class="drow" data-tip="%s: %s contacts">' % (label, fmt_int(value))) +
+                '<span class="d-label">%s%s</span>'
                 '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
                 '<span class="d-val">%s</span></div>' % (label, tag, 100.0 * value / max(contacts, 1), fmt_int(value)))
         split = '<div class="dgroup warm-split">%s</div>' % "".join(rows)
@@ -1160,10 +1162,11 @@ def render_warm_cards(report, profile, zero):
     if priced:
         top = max(row[2] for row in priced) or 1.0
         rows = "".join(
-            '<div class="drow warm-rate"><span class="d-label" title="%s">%s <i>%s</i></span>'
+            '<div class="drow warm-rate" data-tip="%s"><span class="d-label">%s <i>%s</i></span>'
             '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
             '<span class="d-val">%s</span><span class="warm-sales">%s</span></div>' % (
-                esc(name), fmt_price(price), esc(name), 100.0 * rate / top, fmt_pct_fine(rate),
+                esc("%s at %s: %s of contacts buy" % (name, fmt_price(price), fmt_pct_fine(rate))),
+                fmt_price(price), esc(name), 100.0 * rate / top, fmt_pct_fine(rate),
                 ("%s sales" % fmt_sales(sales)) if sales is not None else "")
             for price, name, rate, sales in priced[:6])
         cards.append((
@@ -1319,7 +1322,7 @@ def render_sanity(found):
     inside = low <= value <= high
     return (
         '<div class="num san-val%s">%s</div>'
-        '<div class="san" title="%s per 1,000 promotion impressions. Reference: cold traffic %s, warm email list %s.">'
+        '<div class="san" data-tip="%s per 1,000 promotion impressions. Reference: cold traffic %s, warm email list %s.">'
         '<span class="san-band" style="left:%.1f%%;width:%.1f%%"></span>'
         '<span class="san-dot" style="left:%.1f%%"></span></div>'
         '%s'
@@ -1346,6 +1349,89 @@ def table_notes(report):
             seen.add(text)
             out.append(text)
     return out
+
+
+RISK_MAX_CHARS = 60   # about two lines in the key risk column on a projector
+GENERIC_RISK_MARKERS = ("platform prior", "more likely than not to make zero sales")
+
+
+def _hours_text(value):
+    try:
+        return "%g" % round(float(value), 1)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def over_budget_text(ticket):
+    """'Over budget: needs 23 h, 16 h available', from the engine's flag or its key risk, or None."""
+    risk = ticket.get("key_risk") if isinstance(ticket.get("key_risk"), str) else ""
+    found = re.search(r"needs about ([\d.]+) creator-hours.*?more than the ([\d.]+) available", risk, re.I)
+    if not found:
+        flag = ticket.get("budget_flag") if isinstance(ticket.get("budget_flag"), str) else ""
+        found = re.search(r"needs ([\d.]+) h\w*, you have ([\d.]+)", flag, re.I)
+        if not found:
+            return "Over budget" if (flag.strip() or ticket.get("within_time_budget") is False) else None
+    # No-break spaces keep each number with its unit when the cell wraps.
+    return "Over budget: needs %s\u00a0h, %s\u00a0h available" % (_hours_text(found.group(1)), _hours_text(found.group(2)))
+
+
+def abbreviate_risk(text):
+    """A risk short enough for two lines: the first clause when the whole is too long. Never an ellipsis."""
+    text = " ".join(text.split())
+    if len(text) <= RISK_MAX_CHARS:
+        return text
+    for mark in ("; ", ": ", " (", ", "):
+        head = text.split(mark, 1)[0].rstrip(" .,;:")
+        if 12 <= len(head) <= RISK_MAX_CHARS:
+            return head + "."
+    words, out = text.split(), ""
+    for word in words:
+        if len(out) + len(word) + 1 > RISK_MAX_CHARS:
+            break
+        out = (out + " " + word).strip()
+    return out.rstrip(" .,;:") + "."
+
+
+def specific_risks(ticket):
+    """The product-specific risks for the table, as (short, full) pairs.
+
+    Kept: a risk the profile gave for this product (compliance notes, for example), and being over
+    the time budget. Left out: the engine's generic caveats (platform prior, more likely than not to
+    sell nothing), which are the same for every product and are said once under the table."""
+    out = []
+    risk = ticket.get("key_risk") if isinstance(ticket.get("key_risk"), str) else ""
+    risk = risk.strip()
+    source = ticket.get("key_risk_source")
+    over = over_budget_text(ticket) if ticket.get("feasible", True) else None
+    is_budget_risk = bool(re.search(r"creator-hours", risk, re.I))
+    if risk and not is_budget_risk:
+        generic = any(m in risk.lower() for m in GENERIC_RISK_MARKERS)
+        if source == "product" or (source is None and not generic):
+            out.append((abbreviate_risk(risk), risk))
+    if over:
+        full = risk if is_budget_risk else (ticket.get("budget_flag") or over)
+        out.append((over, full))
+    return out
+
+
+def prior_footer(tickets):
+    """One line for under the table: how much of each conversion estimate is platform prior."""
+    weights = [dig(t, "conversion", "weight_on_own_data") for t in tickets
+               if isinstance(t, dict) and t.get("feasible", True)]
+    weights = [w for w in weights if is_number(w)]
+    if not weights:
+        if any("platform prior" in str(t.get("key_risk") or "").lower() for t in tickets if isinstance(t, dict)):
+            return ("The conversion estimates are platform prior: there is little own sales data yet, "
+                    "so the ranges are wide.")
+        return ""
+    top = max(weights)
+    if top <= 0:
+        return ("Every conversion estimate is 100% platform prior: there is no own sales data yet, "
+                "so the ranges are wide.")
+    if top < 0.5:
+        return ("Own sales data carries at most %s of the weight in any conversion estimate; the rest is "
+                "platform prior, so the ranges are wide.") % fmt_pct(top)
+    return ""
 
 
 def hours_ai_assisted(report):
@@ -1444,12 +1530,19 @@ def render_table(report, charted_names, profile=None, rows_shown=None):
             '<p class="table-note quiet">Every product that fits the budget is %s or more likely to make a '
             'first sale, so that column is shown small: compare on expected revenue%s.</p>'
         ) % (fmt_pct(P_CERTAIN), " and $ per hour" if has_per_hour else "")
+    if any(channel_sales(t) and min(channel_sales(t)) > 0 for t in feasible_tickets):
+        saturated_html += (
+            '<p class="table-note quiet chan-legend"><span class="sw c1"></span>social posts'
+            '<span class="sw c2"></span>warm network: where the expected sales come from</p>')
     if hours_ai_assisted(report):
         cut = dig(report, "assumptions", "ai_writing_cut")
         saturated_html += (
             '<p class="table-note quiet">Hours assume AI-assisted writing and graphics%s; '
             'recording and live delivery are not cut.</p>'
         ) % ((" (%s less on those parts)" % fmt_pct(cut)) if is_number(cut) and 0 < cut < 1 else "")
+    prior = prior_footer(report["tickets"])
+    if prior:
+        saturated_html += '<p class="table-note quiet prior-foot">%s</p>' % esc(prior)
     return (
         '<section class="block">'
         '<div class="strip"><span>Trade tickets%s</span><span%s>%s</span></div>'
@@ -1464,7 +1557,8 @@ def render_table(report, charted_names, profile=None, rows_shown=None):
         ' <span class="ideas">%s</span>' % esc(ideas) if ideas else "",
         ' title="%s"' % esc(rule) if rule else "",
         esc(", ".join(hint_bits)), " saturated" if saturated else "",
-        lead, sanity_head, "".join(rows), notes_html, saturated_html,
+        lead, sanity_head, "".join(rows), notes_html,
+        '<div class="table-foot">%s</div>' % saturated_html if saturated_html else "",
     )
 
 
@@ -1477,18 +1571,18 @@ def render_channels(ticket):
     if warm <= 0 and social <= 0:
         return ""
     if social <= 0:
-        return ('<div class="chan only warm" title="Every expected sale comes from people the creator messages">'
+        return ('<div class="chan only warm" data-tip="Every expected sale comes from people the creator messages">'
                 'warm network</div>')
     if warm <= 0:
-        return '<div class="chan only" title="Every expected sale comes from the creator\'s posts">social posts</div>'
+        return '<div class="chan only" data-tip="Every expected sale comes from the creator\'s posts">social posts</div>'
     share = warm / (warm + social)
     return (
-        '<div class="chan" title="Expected sales: %s from people you message, %s from your posts">'
-        '<span class="chan-bar"><span class="chan-warm" style="width:%.1f%%"></span></span>'
+        '<div class="chan" data-tip="Expected sales: %s from your posts, %s from people you message">'
+        '<span class="chan-bar"><i class="cs"></i><i class="cw" style="width:%.1f%%"></i></span>'
         '<span class="chan-text"><span class="chan-w"><b>%s</b> warm</span><span class="chan-dot"> &middot; </span>'
         '<span class="chan-s"><b>%s</b> social</span></span>'
         '<span class="chan-share"><b>%s</b> warm</span></div>'
-    ) % (fmt_sales(warm), fmt_sales(social), 100.0 * share, fmt_sales(warm), fmt_sales(social), fmt_pct(share))
+    ) % (fmt_sales(social), fmt_sales(warm), 100.0 * share, fmt_sales(warm), fmt_sales(social), fmt_pct(share))
 
 
 def _more_row(hidden, columns):
@@ -1538,7 +1632,9 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
         ) % (size, tone, fmt_prob(p_sale), tone, 100.0 * max(0.0, min(1.0, p_sale)))
     else:
         p_html = '<div class="num muted">n/a</div>'
-    p_cell = '<td class="c-num c-p">%s</td>' % p_html
+    p_cell = '<td class="c-num c-p"%s>%s</td>' % (
+        (' data-tip="%s: P(first sale) %s"' % (esc(name), fmt_prob(p_sale))) if feasible and is_number(p_sale) else "",
+        p_html)
 
     rph_cell = ""
     if has_per_hour:
@@ -1560,12 +1656,16 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
                     hours_bits.append('<span class="over">over budget</span>')
             rph_html = (
                 '<div class="num rph">%s</div>'
-                '<div class="meter"><span class="meter-fill amber" style="width:%.1f%%"></span></div>%s'
+                '<div class="meter"><span class="meter-fill" style="width:%.1f%%"></span></div>%s'
             ) % (fmt_per_hour(rph), width,
                  '<div class="hrs">%s</div>' % "".join(hours_bits) if hours_bits else "")
         else:
             rph_html = '<div class="num muted">n/a</div>'
-        rph_cell = '<td class="c-num c-rph">%s</td>' % rph_html
+        rph_tip = ""
+        if feasible and is_number(rph):
+            rph_tip = ' data-tip="%s per creator-hour%s"' % (
+                fmt_per_hour(rph), (", %g h of work" % round(hours, 1)) if is_number(hours) else "")
+        rph_cell = '<td class="c-num c-rph"%s>%s</td>' % (rph_tip, rph_html)
 
     if feasible:
         mean_html = '<div class="num big">%s</div>' % fmt_money(revenue.get("mean"))
@@ -1580,19 +1680,28 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
                 tick = '<span class="range-med" style="left:%.2f%%"></span>' % (
                     100.0 * max(0.0, min(scale_max, mid)) / scale_max)
             bar = (
-                '<div class="range" title="p10 to p90 on a shared scale, tick at the median">'
+                '<div class="range">'
                 '<span class="range-seg" style="left:%.2f%%;width:%.2f%%"></span>%s</div>'
             ) % (left, min(width, 100.0 - left), tick)
         range_html = (
-            '<div class="num range-text"><span class="dn">&#9662;</span>%s'
-            '<span class="to">to</span><span class="up">&#9652;</span>%s</div>%s'
+            '<div class="num range-text">%s<span class="to">to</span>%s</div>%s'
         ) % (fmt_money(p10), fmt_money(p90), bar)
-        risk_html = '<div class="risk-text">%s</div>' % esc(ticket.get("key_risk") or "")
+        risks = specific_risks(ticket)
+        if risks:
+            risk_html = "".join(
+                '<div class="risk-text" data-tip="%s">%s</div>' % (esc(full), esc(short)) for short, full in risks)
+        else:
+            risk_html = '<div class="risk-text none">No specific risk</div>'
     else:
         mean_html = median_html = range_html = '<div class="num muted">n/a</div>'
         reason = ticket.get("key_risk") or "Not feasible under the stated constraints."
-        risk_html = '<span class="out-label">Why not</span>%s' % esc(reason)
-    rev_cell = '<td class="c-num c-rev">%s%s</td>' % (mean_html, render_channels(ticket) if feasible else "")
+        short = re.sub(r"^not feasible:\s*", "", reason.strip(), flags=re.I)
+        short = abbreviate_risk(short[:1].upper() + short[1:])
+        risk_html = '<span class="out-label">Why not</span><div class="risk-text" data-tip="%s">%s</div>' % (
+            esc(reason), esc(short))
+    rev_cell = '<td class="c-num c-rev"%s>%s%s</td>' % (
+        (' data-tip="Expected revenue %s, median %s"' % (fmt_money(revenue.get("mean")), fmt_money(revenue.get("median"))))
+        if feasible else "", mean_html, render_channels(ticket) if feasible else "")
     lead = (rev_cell + rph_cell + p_cell) if saturated else (p_cell + rev_cell + rph_cell)
 
     sanity_cell = ""
@@ -1608,7 +1717,7 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
         '<td class="c-num"><div class="num">%s</div></td>'
         '%s'
         '<td class="c-num c-med">%s</td>'
-        '<td class="c-num c-range">%s</td>'
+        '<td class="c-num c-range"%s>%s</td>'
         '%s'
         '<td class="c-risk">%s</td>'
         '</tr>'
@@ -1616,7 +1725,11 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
         " ".join(classes), esc("#%s" % rank),
         esc(name), tag_html, seg_html, kind,
         fmt_price(ticket.get("price")),
-        lead, median_html, range_html, sanity_cell, risk_html,
+        lead, median_html,
+        (' data-tip="P10 %s, median %s, P90 %s; bar on a shared scale"' % (
+            fmt_money(revenue.get("p10")), fmt_money(revenue.get("median")), fmt_money(revenue.get("p90"))))
+        if feasible else "",
+        range_html, sanity_cell, risk_html,
     )
 
 
@@ -1720,7 +1833,22 @@ def render_stability(report, ticket):
     return '<p class="stab %s"><span class="stab-text">%s</span>%s</p>' % (tone, esc(text), tau)
 
 
-def render_drivers(report):
+RATE_UNIT = "sales per 1,000 promo views"
+
+
+def warm_rate_tile(report, profile, ticket):
+    """With no promo views at all, the warm channel's own rate: expected warm sales per 100 contacts."""
+    sales = channel_sales(ticket)
+    impressions = dig(ticket, "channels", "promo_impressions")
+    if not sales or not (is_number(impressions) and impressions <= 0) or sales[0] <= 0:
+        return None
+    warm = warm_network_of(report, profile)
+    if not warm:
+        return None
+    return 100.0 * sales[0] / warm["contacts"], warm["contacts"], sales[0]
+
+
+def render_drivers(report, profile=None):
     ticket = pick_driver_ticket(report["tickets"])
     if ticket is None:
         return ""
@@ -1751,18 +1879,26 @@ def render_drivers(report):
         text = esc(text or "")
         return '<div class="why-text" title="%s">%s</div>' % (text, text)
 
-    def bar(kind, start, end, title):
+    def bar(kind, start, end, run_in=None, run_out=None):
+        """One waterfall bar, plus the running-rate line: it enters at the rate before the step and
+        leaves at the rate after, so the rows join into one step line."""
         left, right = sorted((pos(start), pos(end)))
+        runs = ""
+        if run_in is not None:
+            runs += '<span class="wf-run in" style="--f:%.4f"></span>' % (pos(run_in) / 100.0)
+        if run_out is not None:
+            runs += '<span class="wf-run out" style="--f:%.4f"></span>' % (pos(run_out) / 100.0)
         return (
-            '<div class="wf" title="%s"><span class="wf-seg %s" style="left:%.2f%%;width:%.2f%%"></span></div>'
-        ) % (esc(title), kind, left, right - left)
+            '<div class="wf"><span class="wf-seg %s" style="left:%.2f%%;width:%.2f%%"></span></div>%s'
+        ) % (kind, left, right - left, runs)
 
     body = [
-        '<tr class="wf-total"><td class="d-step">Base rate</td>'
+        '<tr class="wf-total" data-tip="Base rate %s">' % fmt_rate(base) +
+        '<td class="d-step">Base rate</td>'
         '<td class="d-mult"><span class="num muted">start</span></td>'
         '<td class="d-bar">%s</td><td class="d-rate"><span class="num big">%s</span></td>'
         '<td class="d-why">%s</td></tr>' % (
-            bar("base", 0.0, base, "Base rate"), fmt_rate(base), why_cell(drivers.get("base_reason")))
+            bar("base", 0.0, base, None, base), fmt_rate(base), why_cell(drivers.get("base_reason")))
     ]
     for step, before, after in rows:
         value = float(step["value"])
@@ -1774,21 +1910,23 @@ def render_drivers(report):
             tone, arrow = "down", '<span class="arrow">&#9660;</span>'
         label = step.get("label") or prettify(step.get("key") or "Step")
         body.append(
-            '<tr class="wf-step %s"><td class="d-step">%s</td>'
+            '<tr class="wf-step %s" data-tip="%s"><td class="d-step">%s</td>'
             '<td class="d-mult"><span class="num big mult">%s&times;%.3f</span></td>'
             '<td class="d-bar">%s</td><td class="d-rate"><span class="num">%s</span></td>'
             '<td class="d-why">%s</td></tr>' % (
-                tone, esc(label), arrow, value,
-                bar(tone, before, after, "%s: %s to %s" % (label, fmt_rate(before), fmt_rate(after))),
+                tone, esc("%s: x%.3f, %s to %s" % (label, value, fmt_rate(before), fmt_rate(after))),
+                esc(label), arrow, value,
+                bar(tone, before, after, before, after),
                 fmt_rate(after), why_cell(step.get("reason")))
         )
     shown_final = final if has_final else product
     body.append(
-        '<tr class="wf-total wf-final"><td class="d-step">Final rate</td>'
+        '<tr class="wf-total wf-final" data-tip="Final rate %s">' % fmt_rate(shown_final) +
+        '<td class="d-step">Final rate</td>'
         '<td class="d-mult"><span class="num mult-all">&times;%.3f overall</span></td>'
         '<td class="d-bar">%s</td><td class="d-rate"><span class="num big">%s</span></td>'
         '<td class="d-why">The conversion rate the simulation is centred on.</td></tr>' % (
-            product / base, bar("final", 0.0, shown_final, "Final rate"), fmt_rate(shown_final))
+            product / base, bar("final", 0.0, shown_final, running, None), fmt_rate(shown_final))
     )
 
     chain = " &times; ".join([fmt_rate(base)] + ["%.3f" % float(step["value"]) for step in steps])
@@ -1798,10 +1936,10 @@ def render_drivers(report):
     elif _close(product, final) and row_mismatch is None:
         check_class, check_tag = "ok", "check passed"
         check_text = (
-            '%s = %s<span class="check-unit"> sales per 1,000 viewers</span>. '
+            '%s = %s<span class="check-unit"> %s</span>. '
             "The steps multiply back to the final rate"
             '<span class="check-fine"> (checked on the unrounded values)</span>.'
-        ) % (chain, fmt_rate(product))
+        ) % (chain, fmt_rate(product), RATE_UNIT)
     elif not _close(product, final):
         check_class, check_tag = "bad", "check failed"
         check_text = "%s = %s, but the engine reports a final rate of %s." % (
@@ -1817,32 +1955,47 @@ def render_drivers(report):
     clipped = '<span class="tag tag-amber">multiplier clipped</span>' if drivers.get("clipped") else ""
     thesis = ticket.get("thesis")
     unit = drivers.get("unit") or "purchases per viewer"
+    unit_short, th_unit = RATE_UNIT, "per 1,000 promo views"
+    hint = "how the conversion rate is built, in " + RATE_UNIT
+    warm_html = ""
+    warm_rate = warm_rate_tile(report, profile, ticket)
+    if warm_rate:
+        per100, contacts, sales = warm_rate
+        hint = "no promo views yet: the same multipliers scale the warm-network rate"
+        warm_html = (
+            '<div class="tile tile-warm" data-tip="%s expected sales from %s contacts messaged">'
+            '<div class="tile-label">Warm channel</div><div class="tile-value hi">%s</div>'
+            '<div class="tile-unit">sales per 100 contacts</div></div>'
+        ) % (fmt_sales(sales), fmt_int(contacts), fmt_rate_short(per100))
     return (
         '<section class="block why">'
         '<div class="strip"><span>Why this product</span>'
-        '<span>how the conversion rate is built, in sales per 1,000 viewers</span></div>'
+        '<span>%s</span></div>'
         '<div class="why-top"><div class="why-head"><div class="why-title"><span class="rank">%s</span><h2>%s</h2>%s</div>'
         '<div class="fan-facts">%s</div>%s</div>'
         '<div class="why-sum">'
-        '<div class="tile"><div class="tile-label">Base rate</div><div class="tile-value">%s</div></div>'
+        '<div class="tile"><div class="tile-label">Base rate</div><div class="tile-value">%s</div>'
+        '<div class="tile-unit">%s</div></div>'
         '<div class="why-arrow">&times;%.2f</div>'
-        '<div class="tile"><div class="tile-label">Final rate</div><div class="tile-value hi">%s</div></div>'
-        '<div class="why-unit">sales per 1,000 viewers of the promotion posts'
-        '<span>engine unit: %s</span></div>'
+        '<div class="tile"><div class="tile-label">Final rate</div><div class="tile-value hi">%s</div>'
+        '<div class="tile-unit">%s</div></div>%s'
+        '<div class="why-unit"><span>engine unit: %s</span></div>'
         '</div></div>'
         '<div class="table-wrap"><table class="drivers">'
         '<thead><tr><th class="d-step">Step</th><th class="d-mult">Multiplier</th>'
-        '<th class="d-bar">Waterfall</th><th class="d-rate">Rate after</th><th class="d-why">Reason</th></tr></thead>'
+        '<th class="d-bar">Waterfall<span class="wf-legend"><span class="wf-key up"></span>raises'
+        '<span class="wf-key down"></span>lowers<span class="wf-key run"></span>running rate</span></th>'
+        '<th class="d-rate">Rate after<span class="th-unit">%s</span></th><th class="d-why">Reason</th></tr></thead>'
         '<tbody>%s</tbody></table></div>'
         '<div class="why-foot">%s'
         '<p class="check %s"><span class="tag tag-%s">%s</span><span class="check-text">%s</span></p></div>'
         '</section>'
     ) % (
-        esc("#%s" % ticket.get("rank", 1)), esc(ticket.get("name", "")), clipped,
+        esc(hint), esc("#%s" % ticket.get("rank", 1)), esc(ticket.get("name", "")), clipped,
         " &middot; ".join(f for f in facts if f),
         '<p class="thesis">%s</p>' % esc(thesis) if thesis else "",
-        fmt_rate(base), shown_final / base, fmt_rate(shown_final), esc(unit),
-        "".join(body), render_stability(report, ticket), check_class, check_class, check_tag, check_text,
+        fmt_rate(base), unit_short, shown_final / base, fmt_rate(shown_final), unit_short, warm_html, esc(unit),
+        th_unit, "".join(body), render_stability(report, ticket), check_class, check_class, check_tag, check_text,
     )
 
 
@@ -1851,8 +2004,9 @@ def render_drivers(report):
 # --------------------------------------------------------------------------
 
 SVG_W, SVG_H = 960.0, 470.0
-M_LEFT, M_RIGHT, M_TOP, M_BOTTOM = 96.0, 92.0, 22.0, 70.0
+M_LEFT, M_RIGHT, M_TOP, M_BOTTOM = 96.0, 150.0, 44.0, 70.0
 SERIES = (("p90", "P90", "s-p90"), ("p50", "P50", "s-p50"), ("p10", "P10", "s-p10"))
+INNER_KEYS = ("p25", "p75")   # drawn as a darker inner band when the engine sends them
 
 
 def valid_fan(ticket):
@@ -1871,6 +2025,12 @@ def valid_fan(ticket):
     if not all(is_number(d) for d in days) or days[-1] <= days[0]:
         return None
     return fan
+
+
+def has_inner_band(fan):
+    """True when the fan carries p25 and p75 series of the right length."""
+    return all(isinstance(fan.get(k), list) and len(fan[k]) == len(fan["day"]) and
+               all(is_number(v) for v in fan[k]) for k in INNER_KEYS)
 
 
 def pick_charted(tickets, count):
@@ -1939,26 +2099,31 @@ def render_fan_svg(ticket, fan, y_max, y_step, chart_id):
         x = sx(day)
         parts.append('<line class="axis" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (x, base_y, x, base_y + 7))
         parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">%d</text>' % (x, base_y + 31, day))
-    parts.append('<text class="axis-title" x="%.1f" y="%.1f" text-anchor="middle">DAYS SINCE LAUNCH</text>' % (
+    parts.append('<text class="axis-title" x="%.1f" y="%.1f" text-anchor="middle">Days since launch</text>' % (
         M_LEFT + plot_w / 2.0, SVG_H - 8))
+    parts.append('<text class="axis-title" x="%.1f" y="%.1f" text-anchor="start">Cumulative revenue ($)</text>' % (
+        M_LEFT - 60, M_TOP - 18))
 
     def points(key):
         return ["%.1f,%.1f" % (sx(d), sy(min(v, y_max))) for d, v in zip(days, fan[key])]
 
     upper, lower = points("p90"), points("p10")
-    parts.append('<polygon class="band" points="%s"/>' % " ".join(upper + lower[::-1]))
-    for key, _label, cls in (SERIES[2], SERIES[0], SERIES[1]):
-        parts.append('<polyline class="line %s" points="%s"/>' % (cls, " ".join(points(key))))
+    parts.append('<polygon class="band b-outer" points="%s"/>' % " ".join(upper + lower[::-1]))
+    if has_inner_band(fan):
+        parts.append('<polygon class="band b-inner" points="%s"/>' % " ".join(points("p75") + points("p25")[::-1]))
+    parts.append('<polyline class="line s-p50" points="%s"/>' % " ".join(points("p50")))
 
-    # End markers and direct labels, spread apart when the lines end close together.
+    # Direct labels at the right edge, spread apart when the series end close together.
     end_x = sx(d1)
     true_y = [sy(min(fan[key][-1], y_max)) for key, _l, _c in SERIES]
-    label_y = spread_labels(true_y, 30.0, M_TOP + 4, base_y)
+    label_y = spread_labels(true_y, 28.0, M_TOP + 4, base_y)
     for (key, label, cls), ty, ly in zip(SERIES, true_y, label_y):
         if abs(ty - ly) > 6.0:
-            parts.append('<line class="leader" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (end_x + 9, ty, end_x + 22, ly))
-        parts.append('<circle class="end %s" cx="%.1f" cy="%.1f" r="6"/>' % (cls, end_x, ty))
-        parts.append('<text class="end-label" x="%.1f" y="%.1f">%s</text>' % (end_x + 26, ly + 8, label))
+            parts.append('<line class="leader" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (end_x + 4, ty, end_x + 12, ly))
+        if key == "p50":
+            parts.append('<circle class="end %s" cx="%.1f" cy="%.1f" r="5"/>' % (cls, end_x, ty))
+        parts.append('<text class="end-label %s" x="%.1f" y="%.1f">%s %s</text>' % (
+            cls, end_x + 14, ly + 7, label, fmt_money(fan[key][-1])))
 
     # Hover layer: crosshair, one dot per line, and a hit area over the whole plot.
     parts.append('<g class="hover" visibility="hidden">')
@@ -1966,14 +2131,16 @@ def render_fan_svg(ticket, fan, y_max, y_step, chart_id):
     for _key, _label, cls in SERIES:
         parts.append('<circle class="dot %s" cx="0" cy="0" r="7"/>' % cls)
     parts.append('</g>')
-    parts.append('<rect class="hit" x="%.1f" y="0" width="%.1f" height="%.1f"/>' % (M_LEFT, plot_w, SVG_H))
+    parts.append('<rect class="hit" x="%.1f" y="0" width="%.1f" height="%.1f"/>' % (M_LEFT - 20, plot_w + 40, SVG_H))
 
     data = {
         "day": days, "p10": fan["p10"], "p50": fan["p50"], "p90": fan["p90"],
         "x0": M_LEFT, "x1": SVG_W - M_RIGHT, "y0": base_y, "y1": M_TOP,
-        "ymax": y_max, "w": SVG_W,
+        "ymax": y_max, "w": SVG_W, "h": SVG_H,
     }
-    title = "Cumulative revenue for %s, day %d to %d, at the 10th, 50th and 90th percentile" % (
+    if has_inner_band(fan):
+        data["p25"], data["p75"] = fan["p25"], fan["p75"]
+    title = "Cumulative revenue for %s, day %d to %d: median line, 10th to 90th percentile band" % (
         ticket.get("name", "product"), int(d0), int(d1))
     return (
         '<svg id="%s" class="fan-svg" viewBox="0 0 %d %d" role="img" tabindex="0" '
@@ -1987,16 +2154,16 @@ def render_fan_table(fan):
     picks = [i for i in range(len(days)) if i % 5 == 0]
     if picks[-1] != last:
         picks.append(last)
+    keys = ["p10", "p25", "p50", "p75", "p90"] if has_inner_band(fan) else ["p10", "p50", "p90"]
     rows = "".join(
-        "<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
-            days[i], fmt_money(fan["p10"][i]), fmt_money(fan["p50"][i]), fmt_money(fan["p90"][i]))
+        "<tr><td>%d</td>%s</tr>" % (days[i], "".join("<td>%s</td>" % fmt_money(fan[k][i]) for k in keys))
         for i in picks
     )
     return (
         '<details class="fan-data"><summary>Values as a table</summary>'
-        '<table><thead><tr><th>Day</th><th>P10</th><th>P50</th><th>P90</th></tr></thead>'
+        '<table><thead><tr><th>Day</th>%s</tr></thead>'
         '<tbody>%s</tbody></table></details>'
-    ) % rows
+    ) % ("".join("<th>%s</th>" % k.upper() for k in keys), rows)
 
 
 LAUNCH_KEYS = ("launch_timeline", "launch_week", "launch")
@@ -2061,22 +2228,29 @@ def render_launch(report):
     fine = peak < 1.0
     slot = plot_w / len(values)
     bar_w = min(86.0, slot * 0.62)
-    parts = ['<line class="axis" x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/>' % (
-        left, width - right, top + plot_h, top + plot_h)]
+    bar_w = min(bar_w, 56.0)
+    base = top + plot_h
+    parts = []
+    hits = []
+    peak_i = values.index(max(values))
     for i, (day, value) in enumerate(zip(days, values)):
         cx = left + slot * (i + 0.5)
-        h = plot_h * value / peak
-        cls = "lbar close" if (close is not None and day == close) else "lbar"
-        parts.append('<rect class="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3"><title>Day %s: %s expected sales</title></rect>' % (
-            cls, cx - bar_w / 2, top + plot_h - h, bar_w, max(h, 1.0), day, fmt_sales(value, fine)))
-        parts.append('<text class="lval" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (
-            cx, top + plot_h - h - 9, fmt_sales(value, fine)))
+        h = max(plot_h * value / peak, 1.0)
+        is_close = close is not None and day == close
+        parts.append('<path class="lbar%s" d="%s"/>' % (" close" if is_close else "", bar_path_up(cx - bar_w / 2, base, bar_w, h)))
+        hits.append('<rect class="lhit" x="%.1f" y="%.1f" width="%.1f" height="%.1f" data-tip="Day %s: %s expected sales"/>' % (
+            left + slot * i, top - 20, slot, plot_h + 40, day, fmt_sales(value, fine)))
+        if i == peak_i or is_close:
+            parts.append('<text class="lval" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (
+                cx, base - h - 9, fmt_sales(value, fine)))
         parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">Day %s</text>' % (
             cx, height - 36, esc(day)))
         if close is not None and day == close:
             last = i == len(values) - 1
             parts.append('<text class="tick close" x="%.1f" y="%.1f" text-anchor="%s">cart closes</text>' % (
                 width - 2 if last else cx, height - 10, "end" if last else "middle"))
+    parts.append('<line class="axis" x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/>' % (left, width - right, base, base))
+    parts.extend(hits)
     total = sum(values)
     first = values[0] / total if total > 0 else 0.0
     name = (ticket or {}).get("name") or "the top product"
@@ -2086,10 +2260,48 @@ def render_launch(report):
     return (
         '<article class="fan launch"><div class="launch-text">'
         '<div class="fan-head"><span class="rank">%s</span><h3>Launch week: %s</h3></div>'
-        '<div class="fan-facts">expected sales per day &middot; %s</div></div>'
+        '<div class="fan-facts">expected sales per day &middot; %s</div>%s</div>'
         '<svg class="launch-svg" viewBox="0 0 %d %d" role="img" aria-label="%s">%s</svg>'
         '</article>'
-    ) % (esc("#%s" % rank), esc(name), esc(summary), width, height, esc(summary), "".join(parts))
+    ) % (esc("#%s" % rank), esc(name), esc(summary),
+         '<details class="fan-data"><summary>Values as a table</summary><table><thead><tr><th>Day</th>'
+         '<th>Expected sales</th></tr></thead><tbody>%s</tbody></table></details>' % "".join(
+             "<tr><td>%s</td><td>%s</td></tr>" % (esc(d), fmt_sales(v, fine)) for d, v in zip(days, values)),
+         width, height, esc(summary), "".join(parts))
+
+
+def bar_path_up(x, base, w, h, r=4.0):
+    """A vertical bar standing on the baseline, rounded only at its top (data) end."""
+    r = min(r, h, w / 2.0)
+    top = base - h
+    return "M%.1f %.1fV%.1fQ%.1f %.1f %.1f %.1fH%.1fQ%.1f %.1f %.1f %.1fV%.1fZ" % (
+        x, base, top + r, x, top, x + r, top, x + w - r, x + w, top, x + w, top + r, base)
+
+
+EMPTY_FAN_TEXT = "No sales in at least 90% of simulated launches."
+
+
+def fan_is_empty(fan):
+    """True when the 90th percentile stays at $0 for the whole horizon: there is no fan to draw."""
+    return max(fan["p90"]) <= 0
+
+
+def render_empty_fan(ticket, fan, index):
+    """A fan card whose plot is replaced by one line, for a product that sells nothing in 9 of 10 runs."""
+    facts = [esc(ticket.get("type", "")), fmt_price(ticket.get("price"))]
+    if is_number(ticket.get("p_at_least_one_sale")):
+        facts.append("P(first sale) " + fmt_prob(ticket["p_at_least_one_sale"]))
+    days = fan["day"]
+    return (
+        '<article class="fan fan-blank">'
+        '<div class="fan-head"><span class="rank">%s</span><h3>%s</h3></div>'
+        '<div class="fan-facts">%s</div>'
+        '<div class="fan-empty" role="img" aria-label="%s"><p>%s</p>'
+        '<span>P10, P50 and P90 are all $0 from day %s to day %s</span></div>'
+        '</article>'
+    ) % (esc("#%s" % ticket.get("rank", index + 1)), esc(ticket.get("name", "")),
+         " &middot; ".join(f for f in facts if f), esc(EMPTY_FAN_TEXT), esc(EMPTY_FAN_TEXT),
+         esc(days[0]), esc(days[-1]))
 
 
 def render_charts(report, charted, free_y):
@@ -2102,15 +2314,26 @@ def render_charts(report, charted, free_y):
     shared_top = max(max(f["p90"]) for f in fans)
     cards = []
     for index, (ticket, fan) in enumerate(zip(charted, fans)):
+        last = len(fan["day"]) - 1
+        if fan_is_empty(fan):
+            cards.append(render_empty_fan(ticket, fan, index))
+            continue
         top = max(fan["p90"]) if free_y else shared_top
         y_max, y_step = nice_ceiling(top)
-        last = len(fan["day"]) - 1
-        legend = ['<span class="lg-day">DAY <b data-role="day">%d</b></span>' % fan["day"][last]]
-        for key, label, cls in SERIES:
+        legend = [
+            '<span class="lg-day">DAY <b data-role="day">%d</b></span>' % fan["day"][last],
+            '<span class="lg-item"><i class="key k-line"></i><span class="lg-name">P50, median</span>'
+            '<b data-role="p50">%s</b></span>' % fmt_money(fan["p50"][last]),
+        ]
+        if has_inner_band(fan):
             legend.append(
-                '<span class="lg-item"><i class="key %s"></i><span class="lg-name">%s</span>'
-                '<b data-role="%s">%s</b></span>' % (cls, label, key, fmt_money(fan[key][last]))
-            )
+                '<span class="lg-item lg-band"><i class="key k-inner"></i><span class="lg-name">P25 to P75</span>'
+                '<b><span data-role="p25">%s</span> to <span data-role="p75">%s</span></b></span>' % (
+                    fmt_money(fan["p25"][last]), fmt_money(fan["p75"][last])))
+        legend.append(
+            '<span class="lg-item lg-band"><i class="key k-outer"></i><span class="lg-name">P10 to P90</span>'
+            '<b><span data-role="p10">%s</span> to <span data-role="p90">%s</span></b></span>' % (
+                fmt_money(fan["p10"][last]), fmt_money(fan["p90"][last])))
         facts = [esc(ticket.get("type", "")), fmt_price(ticket.get("price"))]
         if is_number(ticket.get("p_at_least_one_sale")):
             facts.append("P(first sale) " + fmt_prob(ticket["p_at_least_one_sale"]))
@@ -2122,13 +2345,16 @@ def render_charts(report, charted, free_y):
             '<div class="fan-head"><span class="rank">%s</span><h3>%s</h3></div>'
             '<div class="fan-facts">%s</div>'
             '<div class="legend" aria-live="off">%s</div>'
-            '%s%s%s'
+            '%s%s%s%s'
             '</article>' % (
                 esc("#%s" % ticket.get("rank", index + 1)),
                 esc(ticket.get("name", "")),
                 " &middot; ".join(f for f in facts if f),
                 "".join(legend),
                 render_fan_svg(ticket, fan, y_max, y_step, "fan-%d" % (index + 1)),
+                "" if has_inner_band(fan) else
+                '<p class="fan-note">The engine sends the 10th, 50th and 90th percentiles only, '
+                'so the darker 25th to 75th band is not drawn.</p>',
                 '<p class="thesis">%s</p>' % esc(thesis) if thesis else "",
                 render_fan_table(fan),
             )
@@ -2136,7 +2362,7 @@ def render_charts(report, charted, free_y):
     scale_note = "each chart has its own dollar scale" if free_y else "same dollar scale on every chart"
     if len(charted) == 1:
         scale_note = ""
-    hint = "cumulative revenue, 10th, 50th and 90th percentile"
+    hint = "cumulative revenue: median line, 10th to 90th percentile band"
     if scale_note:
         hint += ", " + scale_note
     return (
@@ -2145,6 +2371,472 @@ def render_charts(report, charted, free_y):
         '<div class="charts charts-%d">%s</div>%s'
         '</section>'
     ) % (len(charted), esc(hint), min(len(charted), 3), "".join(cards), render_launch(report))
+
+
+# --------------------------------------------------------------------------
+# Rendering: price and reach surface (P(first sale) for #1, everything else held fixed)
+# --------------------------------------------------------------------------
+
+SEQ_STEPS = 10                      # sequential blue steps, one per 10 points of probability
+SURF_W, SURF_H = 1120.0, 660.0      # 3D view box; the right gutter keeps a free spot for the pill at any angle
+SURF_CX, SURF_CY, SURF_S = 500.0, 302.0, 232.0
+SURF_ZH = 1.15                      # box height, in half-widths of the floor
+SURF_YAW, SURF_PITCH = -35.0, 26.0  # default view, degrees
+SURF_PITCH_MIN, SURF_PITCH_MAX = 8.0, 66.0   # never from below, never flat on top
+Z_TICKS = (0.0, 0.25, 0.5, 0.75, 1.0)
+PRICE_TICKS = (1, 2, 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000)
+REACH_TICKS = (0.1, 0.25, 0.5, 1, 2, 4, 8, 10)
+HEAT_W, HEAT_H = 1000.0, 640.0
+H_LEFT, H_RIGHT, H_TOP, H_BOTTOM = 120.0, 24.0, 92.0, 96.0   # the top band holds the "You are here" pill
+
+
+def seq_bin(p):
+    """Sequential step for a probability: 0 for 0-10%, ..., 9 for 90-100%."""
+    return max(0, min(SEQ_STEPS - 1, int(p * SEQ_STEPS)))
+
+
+def fmt_mult(value):
+    """A reach multiplier: 0.25x, 1.1x, 4x."""
+    return ("%.2g" % value) + "x"
+
+
+def _increasing(values):
+    return all(b >= a for a, b in zip(values, values[1:])) and values[-1] > values[0]
+
+
+def _grid(raw, rows, cols):
+    if not isinstance(raw, list) or len(raw) != rows:
+        return None
+    for row in raw:
+        if not isinstance(row, list) or len(row) != cols or not all(is_number(v) for v in row):
+            return None
+    return [[float(v) for v in row] for row in raw]
+
+
+def frac_index(values, value):
+    """Fractional grid index of value on a log axis; None outside the grid."""
+    logs = [math.log(v) for v in values]
+    lv = math.log(value)
+    if lv < logs[0] - 1e-9 or lv > logs[-1] + 1e-9:
+        return None
+    for k in range(len(logs) - 1):
+        if logs[k] - 1e-9 <= lv <= logs[k + 1] + 1e-9:
+            span = logs[k + 1] - logs[k]
+            return float(k) if span <= 0 else k + max(0.0, min(1.0, (lv - logs[k]) / span))
+    return float(len(values) - 1)
+
+
+def _pick_ticks(values, candidates, gap=0.24):
+    """Round values inside the grid, at least `gap` apart in log10, as (fractional index, value)."""
+    out = []
+    for c in candidates:
+        f = frac_index(values, c)
+        if f is None:
+            continue
+        if out and math.log10(c) - math.log10(out[-1][1]) < gap:
+            continue
+        out.append((f, c))
+    return out
+
+
+def valid_surface(report):
+    """The engine's surface block, checked and tidied, or None."""
+    raw = report.get("surface")
+    if not isinstance(raw, dict):
+        return None
+    x, y = raw.get("x"), raw.get("y")
+    if not isinstance(x, dict) or not isinstance(y, dict):
+        return None
+    xs, ys = x.get("values"), y.get("values")
+    if not isinstance(xs, list) or not isinstance(ys, list) or len(xs) < 2 or len(ys) < 2:
+        return None
+    if not all(is_number(v) and v > 0 for v in xs + ys) or not _increasing(xs) or not _increasing(ys):
+        return None
+    p = _grid(raw.get("p_sale"), len(ys), len(xs))
+    if p is None:
+        return None
+    p = [[max(0.0, min(1.0, v)) for v in row] for row in p]
+    # Only P(first sale) is drawn: the block's expected revenue grid stays out of the page.
+    current = None
+    cur = raw.get("current")
+    if isinstance(cur, dict) and all(is_number(cur.get(k)) for k in ("x", "y", "p_sale")) and cur["x"] > 0 and cur["y"] > 0:
+        fx, fy = frac_index(xs, cur["x"]), frac_index(ys, cur["y"])
+        if fx is not None and fy is not None:
+            current = {"x": float(cur["x"]), "y": float(cur["y"]), "p": max(0.0, min(1.0, float(cur["p_sale"]))),
+                       "fx": fx, "fy": fy, "e": None}
+    xl = x.get("label") if isinstance(x.get("label"), str) and x["label"].strip() else "Price ($)"
+    yl = y.get("label") if isinstance(y.get("label"), str) and y["label"].strip() else "Reach (x current)"
+    return {
+        "x": [float(v) for v in xs], "y": [float(v) for v in ys], "p": p, "cur": current,
+        "xl": xl.strip(), "yl": yl.strip(),
+        "xt": _pick_ticks(xs, PRICE_TICKS), "yt": _pick_ticks(ys, REACH_TICKS, 0.2),
+        "product": raw.get("product") if isinstance(raw.get("product"), str) else None,
+        "draws": raw.get("draws_per_point") if is_number(raw.get("draws_per_point")) else None,
+        "axis": raw.get("axis") if isinstance(raw.get("axis"), str) else None,
+    }
+
+
+def here_label(sd):
+    cur = sd["cur"]
+    return "You are here: %s, %s reach, %s" % (fmt_price(cur["x"]), fmt_mult(cur["y"]), fmt_prob(cur["p"]))
+
+
+def here_lines(sd):
+    """The two lines of the 'You are here' pill."""
+    cur = sd["cur"]
+    return ["You are here", "%s, %s reach, %s" % (fmt_price(cur["x"]), fmt_mult(cur["y"]), fmt_prob(cur["p"]))]
+
+
+# The pill: a solid label off the mesh with a short leader to the dot. The page script
+# places it the same way on every redraw, so these numbers are mirrored there.
+PILL_FS, PILL_LINE, PILL_PAD_X, PILL_PAD_Y, PILL_CHAR = 21.0, 26.0, 14.0, 9.0, 0.62
+PILL_STEP, PILL_EDGE, PILL_CLEAR = 10.0, 6.0, 10.0
+TEXT_CHAR = 0.6   # estimated glyph width, in ems, for the axis text the pill must avoid
+
+
+def pill_size(lines):
+    width = max(len(t) for t in lines) * PILL_FS * PILL_CHAR + 2 * PILL_PAD_X
+    height = PILL_FS + (len(lines) - 1) * PILL_LINE + 2 * PILL_PAD_Y + 4
+    return width, height
+
+
+def text_box(x, y, anchor, size, body):
+    """Estimated box (x0, y0, x1, y1) of one line of SVG text at baseline y."""
+    width = len(body) * size * TEXT_CHAR
+    x0 = x - width if anchor == "end" else (x - width / 2.0 if anchor == "middle" else x)
+    return (x0, y - size * 0.8, x0 + width, y + size * 0.25)
+
+
+def convex_hull(points):
+    """Monotone chain hull of (x, y) points, counter-clockwise in screen space."""
+    pts = sorted(set((round(p[0], 6), round(p[1], 6)) for p in points))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def rect_hits_hull(box, hull):
+    """True when the box (x0, y0, x1, y1) overlaps the convex polygon (separating axis test)."""
+    x0, y0, x1, y1 = box
+    xs, ys = [p[0] for p in hull], [p[1] for p in hull]
+    if max(xs) < x0 or min(xs) > x1 or max(ys) < y0 or min(ys) > y1:
+        return False
+    rect = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    n = len(hull)
+    for k in range(n):
+        ax, ay = hull[k]
+        bx, by = hull[(k + 1) % n]
+        nx, ny = by - ay, ax - bx
+        hp = [nx * p[0] + ny * p[1] for p in hull]
+        rp = [nx * p[0] + ny * p[1] for p in rect]
+        if max(rp) < min(hp) or min(rp) > max(hp):
+            return False
+    return True
+
+
+def boxes_hit(a, b):
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+def place_pill(size, dot, hull, blocks, width, height):
+    """Top-left corner for the pill: the free spot nearest the dot, off the mesh and the axis text."""
+    pw, ph = size
+    best, best_d = None, None
+    y = PILL_EDGE
+    while y <= height - ph - PILL_EDGE + 1e-9:
+        x = PILL_EDGE
+        while x <= width - pw - PILL_EDGE + 1e-9:
+            cx, cy = min(max(dot[0], x), x + pw), min(max(dot[1], y), y + ph)
+            dist = (cx - dot[0]) ** 2 + (cy - dot[1]) ** 2
+            if best_d is None or dist < best_d:
+                grown = (x - PILL_CLEAR, y - PILL_CLEAR, x + pw + PILL_CLEAR, y + ph + PILL_CLEAR)
+                if not rect_hits_hull(grown, hull) and not any(boxes_hit(grown, b) for b in blocks):
+                    best, best_d = (x, y), dist
+            x += PILL_STEP
+        y += PILL_STEP
+    if best is None:   # nowhere free inside the view: sit above the mesh
+        top = min(p[1] for p in hull)
+        best = (min(max(dot[0] - pw / 2.0, PILL_EDGE), width - pw - PILL_EDGE), top - ph - PILL_CLEAR)
+    return best
+
+
+def pill_markup(lines, corner, size, dot, radius):
+    """Leader (with a surface halo), then the pill on top: surface fill, 1px border, text colour."""
+    x, y = corner
+    pw, ph = size
+    nx, ny = min(max(dot[0], x), x + pw), min(max(dot[1], y), y + ph)
+    dx, dy = dot[0] - nx, dot[1] - ny
+    dist = math.hypot(dx, dy) or 1.0
+    ex, ey = dot[0] - dx / dist * (radius + 3), dot[1] - dy / dist * (radius + 3)
+    seg = 'x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"' % (nx, ny, ex, ey)
+    out = ['<g class="s-pill-g">',
+           '<line class="s-lead-halo" %s/><line class="s-lead" %s/>' % (seg, seg),
+           '<rect class="s-pill" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6"/>' % (x, y, pw, ph)]
+    for k, body in enumerate(lines):
+        out.append('<text class="%s" x="%.1f" y="%.1f">%s</text>' % (
+            "s-pill-t" if k == 0 else "s-pill-s", x + PILL_PAD_X, y + PILL_PAD_Y + PILL_FS * 0.8 + k * PILL_LINE,
+            esc(body)))
+    out.append("</g>")
+    return "".join(out)
+
+
+def _surf_projector(yaw, pitch):
+    a, e = math.radians(yaw), math.radians(pitch)
+    ca, sa, ce, se = math.cos(a), math.sin(a), math.cos(e), math.sin(e)
+
+    def proj(u, v, p):
+        z = (p - 0.5) * SURF_ZH
+        x1 = u * ca - v * sa
+        y1 = u * sa + v * ca
+        return SURF_CX + SURF_S * x1, SURF_CY - SURF_S * (z * ce + y1 * se), y1 * ce - z * se
+    return proj
+
+
+def surface_markup(sd, yaw=SURF_YAW, pitch=SURF_PITCH):
+    """The 3D view's SVG content at one view angle. The page script redraws the same thing on drag."""
+    proj = _surf_projector(yaw, pitch)
+    nx, ny, grid = len(sd["x"]), len(sd["y"]), sd["p"]
+
+    def U(j):
+        return 2.0 * j / (nx - 1) - 1.0
+
+    def V(i):
+        return 2.0 * i / (ny - 1) - 1.0
+
+    def pt(q):
+        return "%.1f,%.1f" % (q[0], q[1])
+
+    def line(a, b, cls):
+        return '<line class="%s" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (cls, a[0], a[1], b[0], b[1])
+
+    blocks = []
+
+    def text(x, y, anchor, cls, body):
+        blocks.append(text_box(x, y, anchor, 18.0, body))
+        return '<text class="%s" x="%.1f" y="%.1f" text-anchor="%s">%s</text>' % (cls, x, y, anchor, esc(body))
+
+    out = []
+    corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    near = min(corners, key=lambda c: proj(c[0], c[1], 0.0)[2])
+    far = max(corners, key=lambda c: proj(c[0], c[1], 0.0)[2])
+    centre = proj(0.0, 0.0, 0.0)
+    # Floor, its grid at the tick values, and the two back walls with the z gridlines.
+    out.append('<polygon class="s-floor" points="%s"/>' % " ".join(pt(proj(c[0], c[1], 0.0)) for c in corners))
+    for f, _v in sd["xt"]:
+        out.append(line(proj(U(f), -1.0, 0.0), proj(U(f), 1.0, 0.0), "s-grid"))
+    for f, _v in sd["yt"]:
+        out.append(line(proj(-1.0, V(f), 0.0), proj(1.0, V(f), 0.0), "s-grid"))
+    fu, fv = far
+    for p in Z_TICKS[1:]:
+        out.append(line(proj(-1.0, fv, p), proj(1.0, fv, p), "s-grid"))
+        out.append(line(proj(fu, -1.0, p), proj(fu, 1.0, p), "s-grid"))
+    out.append(line(proj(fu, fv, 0.0), proj(fu, fv, 1.0), "s-grid"))
+    # Faces, far to near, shaded by height on the sequential ramp.
+    faces = []
+    for i in range(ny - 1):
+        for j in range(nx - 1):
+            ps = (grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j])
+            qs = (proj(U(j), V(i), ps[0]), proj(U(j + 1), V(i), ps[1]),
+                  proj(U(j + 1), V(i + 1), ps[2]), proj(U(j), V(i + 1), ps[3]))
+            faces.append((sum(q[2] for q in qs) / 4.0, i, j, qs, sum(ps) / 4.0))
+    faces.sort(key=lambda f: (-f[0], f[1], f[2]))
+    for _d, _i, _j, qs, avg in faces:
+        out.append('<polygon class="s-face q%d" points="%s"/>' % (seq_bin(avg), " ".join(pt(q) for q in qs)))
+
+    # Ticks on the two floor edges that meet at the corner nearest the viewer.
+    left = min(corners, key=lambda c: proj(c[0], c[1], 0.0)[0])
+    zc = proj(left[0], left[1], 0.0)
+
+    def edge_ticks(ticks, fixed_v, label_of, title, along_u):
+        if along_u:
+            a, b = proj(-1.0, fixed_v, 0.0), proj(1.0, fixed_v, 0.0)
+        else:
+            a, b = proj(fixed_v, -1.0, 0.0), proj(fixed_v, 1.0, 0.0)
+        mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+        dx, dy = mx - centre[0], my - centre[1]
+        n = math.hypot(dx, dy) or 1.0
+        dx, dy = dx / n, dy / n
+        anchor = "end" if dx < -0.35 else ("start" if dx > 0.35 else "middle")
+        for f, value in ticks:
+            q = proj(U(f), fixed_v, 0.0) if along_u else proj(fixed_v, V(f), 0.0)
+            if math.hypot(q[0] - zc[0], q[1] - zc[1]) < 34:
+                continue   # the P(first sale) axis labels this corner
+            out.append(line(q, (q[0] + dx * 9, q[1] + dy * 9), "s-axis"))
+            out.append(text(q[0] + dx * 26, q[1] + dy * 26 + 6, anchor, "s-tick", label_of(value)))
+        out.append(text(mx + dx * 68, my + dy * 68 + 6, anchor, "s-title", title))
+
+    edge_ticks(sd["xt"], near[1], fmt_price, sd["xl"], True)
+    edge_ticks(sd["yt"], near[0], fmt_mult, sd["yl"], False)
+    # P(first sale) axis on the left-most corner.
+    bottom, top = proj(left[0], left[1], 0.0), proj(left[0], left[1], 1.0)
+    out.append(line(bottom, top, "s-axis"))
+    for p in Z_TICKS:
+        q = proj(left[0], left[1], p)
+        out.append(line(q, (q[0] - 9, q[1]), "s-axis"))
+        out.append(text(q[0] - 15, q[1] + 6, "end", "s-tick", "%d%%" % round(100 * p)))
+    out.append(text(top[0], top[1] - 22, "middle", "s-title", "P(first sale)"))
+    # The current point: a dot on the surface, a dashed drop to the floor, and its label.
+    cur = sd["cur"]
+    if cur:
+        u, v = U(cur["fx"]), V(cur["fy"])
+        q, q0 = proj(u, v, cur["p"]), proj(u, v, 0.0)
+        out.append(line(q0, q, "s-drop"))
+        hull = convex_hull([proj(c[0], c[1], h)[:2] for c in corners for h in (0.0, 1.0)])
+        lines = here_lines(sd)
+        size = pill_size(lines)
+        corner = place_pill(size, q, hull, blocks, SURF_W, SURF_H)
+        out.append(pill_markup(lines, corner, size, q, 8.0))
+        out.append('<circle class="s-here" cx="%.1f" cy="%.1f" r="8"/>' % (q[0], q[1]))
+    out.append('<g class="s-hover" visibility="hidden"><circle class="s-ring" cx="0" cy="0" r="11"/></g>')
+    return "".join(out)
+
+
+def surface_tip(sd, i, j):
+    """Readout for grid point (reach row i, price column j)."""
+    return "Price %s, reach %s: P(first sale) %s" % (fmt_price(sd["x"][j]), fmt_mult(sd["y"][i]), fmt_prob(sd["p"][i][j]))
+
+
+def render_heatmap(sd):
+    """The same grid as flat cells: price across, reach up, 2px gaps."""
+    nx, ny = len(sd["x"]), len(sd["y"])
+    top = H_TOP if sd["cur"] else 16.0
+    plot_w, plot_h = HEAT_W - H_LEFT - H_RIGHT, HEAT_H - top - H_BOTTOM
+    cw, ch = plot_w / nx, plot_h / ny
+    parts = []
+    for i in range(ny):
+        for j in range(nx):
+            parts.append('<rect class="hm-cell q%d" x="%.1f" y="%.1f" width="%.1f" height="%.1f" data-tip="%s"/>' % (
+                seq_bin(sd["p"][i][j]), H_LEFT + j * cw, top + (ny - 1 - i) * ch, cw, ch, esc(surface_tip(sd, i, j))))
+    base = top + plot_h
+    for f, value in sd["xt"]:
+        x = H_LEFT + (f + 0.5) * cw
+        parts.append('<text class="s-tick" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (x, base + 30, fmt_price(value)))
+    for f, value in sd["yt"]:
+        y = top + (ny - 1 - f + 0.5) * ch
+        parts.append('<text class="s-tick" x="%.1f" y="%.1f" text-anchor="end">%s</text>' % (H_LEFT - 12, y + 6, fmt_mult(value)))
+    parts.append('<text class="s-title" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (
+        H_LEFT + plot_w / 2.0, HEAT_H - 16, esc(sd["xl"] + ", log scale")))
+    parts.append('<text class="s-title" x="%.1f" y="%.1f" text-anchor="middle" transform="rotate(-90 %.1f %.1f)">%s</text>' % (
+        28.0, top + plot_h / 2.0, 28.0, top + plot_h / 2.0, esc(sd["yl"] + ", log scale")))
+    cur = sd["cur"]
+    if cur:
+        x, y = H_LEFT + (cur["fx"] + 0.5) * cw, top + (ny - 1 - cur["fy"] + 0.5) * ch
+        lines = here_lines(sd)
+        size = pill_size(lines)
+        # The band above the cells holds the pill, centred over the dot's column where it fits.
+        corner = (min(max(x - size[0] / 2.0, H_LEFT), HEAT_W - H_RIGHT - size[0]), (top - size[1]) / 2.0)
+        parts.append(pill_markup(lines, corner, size, (x, y), 12.0))
+        parts.append('<circle class="s-here-ring" cx="%.1f" cy="%.1f" r="12"/>' % (x, y))
+        parts.append('<circle class="s-here" cx="%.1f" cy="%.1f" r="12"/>' % (x, y))
+    return (
+        '<svg class="heat-svg" viewBox="0 0 %d %d" role="img" aria-label="%s">%s</svg>'
+    ) % (HEAT_W, HEAT_H, esc("Heatmap of P(first sale) over price and reach"), "".join(parts))
+
+
+def render_surface_table(sd):
+    nx, ny = len(sd["x"]), len(sd["y"])
+    near = None
+    if sd["cur"]:
+        near = (int(round(sd["cur"]["fy"])), int(round(sd["cur"]["fx"])))
+    head = "".join("<th>%s</th>" % fmt_money(v) for v in sd["x"])
+    rows = []
+    for i in reversed(range(ny)):
+        cells = "".join(
+            '<td%s>%s</td>' % (' class="here"' if near == (i, j) else "", fmt_prob(sd["p"][i][j])) for j in range(nx))
+        rows.append("<tr><th>%s</th>%s</tr>" % (fmt_mult(sd["y"][i]), cells))
+    return (
+        '<div class="table-wrap"><table class="surf-table"><thead><tr><th class="corner">Reach \\ price</th>%s</tr></thead>'
+        '<tbody>%s</tbody></table></div>'
+    ) % (head, "".join(rows))
+
+
+def render_surface(report):
+    """The price and reach section: 3D surface, heatmap and table of the same grid. '' when absent."""
+    sd = valid_surface(report)
+    if sd is None:
+        return ""
+    tickets = report.get("tickets") or []
+    ticket = tickets[0] if tickets and isinstance(tickets[0], dict) else {}
+    name = sd["product"] or ticket.get("name") or "the top product"
+    rank = ticket.get("rank", 1) if ticket.get("name") == name else 1
+    # The dot and its figures are the ticket's own (P(first sale), expected revenue), not the grid's.
+    if sd["cur"] and ticket.get("name") == name:
+        if is_number(ticket.get("p_at_least_one_sale")):
+            sd["cur"]["p"] = max(0.0, min(1.0, float(ticket["p_at_least_one_sale"])))
+        mean = dig(ticket, "revenue", "mean")
+        sd["cur"]["e"] = mean if is_number(mean) else None
+    nx, ny = len(sd["x"]), len(sd["y"])
+    data = {
+        "x": sd["x"], "y": sd["y"], "p": sd["p"],
+        "xt": [[f, fmt_price(v)] for f, v in sd["xt"]], "yt": [[f, fmt_mult(v)] for f, v in sd["yt"]],
+        "xl": sd["xl"], "yl": sd["yl"],
+        "xs": [fmt_price(v) for v in sd["x"]], "ys": [fmt_mult(v) for v in sd["y"]],
+        "yaw": SURF_YAW, "pitch": SURF_PITCH, "pmin": SURF_PITCH_MIN, "pmax": SURF_PITCH_MAX,
+        "cx": SURF_CX, "cy": SURF_CY, "s": SURF_S, "zh": SURF_ZH, "w": SURF_W, "h": SURF_H,
+    }
+    if sd["cur"]:
+        data["cur"] = {"fx": sd["cur"]["fx"], "fy": sd["cur"]["fy"], "p": sd["cur"]["p"], "label": here_label(sd),
+                       "lines": here_lines(sd)}
+    side = []
+    cur = sd["cur"]
+    if cur:
+        side.append(render_tile("You are here", "%s &middot; %s reach" % (esc(fmt_price(cur["x"])), esc(fmt_mult(cur["y"]))),
+                                "", None).replace('class="tile-value"', 'class="tile-value sm"'))
+        side.append(render_tile("P(first sale)", esc(fmt_prob(cur["p"])), "").replace(
+            'class="tile-value"', 'class="tile-value big"'))
+        if cur["e"] is not None:
+            side.append(render_tile("Expected %sd revenue" % esc(report.get("horizon_days") or 30), esc(fmt_money(cur["e"])),
+                                    "", "the ticket's figure").replace('class="tile-value"', 'class="tile-value sm"'))
+    ramp = "".join('<i class="q%d" style="background:var(--seq-%d)"></i>' % (k, k) for k in range(SEQ_STEPS))
+    notes = []
+    if sd["axis"] == "warm_contacts":
+        notes.append("Reach scales the warm contacts only: no audience yet.")
+    elif sd["axis"] == "promo_impressions":
+        notes.append("Reach scales the promotion impressions only; warm outreach is held fixed.")
+    if sd["draws"]:
+        notes.append("%s draws per grid point." % fmt_int(sd["draws"]))
+    notes.append("%d prices x %d reach levels, both on log scales." % (nx, ny))
+    return (
+        '<section class="block surf">'
+        '<div class="strip"><span>Price and reach</span><span>P(first sale) for %s %s, everything else held fixed</span></div>'
+        '<div class="surf-wrap"><div class="surf-main">'
+        '<div class="surf-bar" role="group" aria-label="View">'
+        '<button type="button" data-view="3d" aria-pressed="true">3D surface</button>'
+        '<button type="button" data-view="heat" aria-pressed="false">Heatmap</button>'
+        '<button type="button" data-view="table" aria-pressed="false">Table</button>'
+        '<span class="surf-hint">drag to rotate</span>'
+        '<button type="button" class="surf-reset">Reset view</button></div>'
+        '<div class="surf-view" data-view="3d">'
+        '<svg class="surf-svg" viewBox="0 0 %d %d" role="img" tabindex="0" aria-label="%s" data-surface="%s">%s</svg></div>'
+        '<div class="surf-view" data-view="heat" hidden>%s</div>'
+        '<div class="surf-view" data-view="table" hidden>%s</div>'
+        '<p class="surf-caption">Chance of a first sale across price and reach. Everything else held fixed.</p>'
+        '</div><aside class="surf-side">%s'
+        '<div class="surf-legend"><div class="tile-label">P(first sale)</div><div class="ramp">%s</div>'
+        '<div class="ramp-ticks"><span>0%%</span><span>50%%</span><span>100%%</span></div></div>'
+        '<div class="surf-read" data-role="surf-read">Hover the surface for the price, reach and P(first sale) '
+        'at the nearest grid point.</div>'
+        '<div class="surf-notes">%s</div></aside></div>'
+        '</section>'
+    ) % (
+        esc("#%s" % rank), esc(name),
+        SURF_W, SURF_H, esc("3D surface of P(first sale) over price and reach for %s" % name),
+        esc(json.dumps(data, separators=(",", ":"))), surface_markup(sd),
+        render_heatmap(sd), render_surface_table(sd),
+        "".join(side), ramp, esc(" ".join(notes)),
+    )
 
 
 # --------------------------------------------------------------------------
@@ -2174,139 +2866,172 @@ def render_footer(report, profile=None, screens=5):
         '%s'
         '<p class="keys">Hover or use the arrow keys on a chart for daily values. '
         'Press 1 to %d to jump to a section, n and p for next and previous. '
-        'Press + or - to change the text size, 0 to reset.</p>'
+        'Press + or - to change the text size, 0 to reset, t to switch between the light and dark theme.</p>'
         '</footer>'
     ) % (notes, screens)
 
 
 CSS = r"""
+/* Roles. Both themes are chosen step by step, not inverted. */
 :root{
-  --bg:#06080b; --panel:#0c1116; --panel2:#131b24; --rule:#1e2832; --rule2:#32404e;
-  --ink:#eaf0f6; --ink2:#9eacba; --ink3:#6c7986;
-  --amber:#ffb020; --green:#17b26a; --red:#f04438;
-  --green-ink:#3ddc91; --red-ink:#ff7a70;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono","DejaVu Sans Mono",monospace;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --scale:1;
+}
+html,html[data-theme="light"]{
+  color-scheme:light;
+  --surface:#ffffff; --surface-2:#f6f6f6; --surface-3:#e9e9e9;
+  --text:#191919; --text-2:#666666; --text-3:#949494;
+  --grid:#ededed; --axis:#c9c9c9; --rule:#e4e4e4; --rule-strong:#191919;
+  --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
+  --pos:var(--c1); --neg:var(--c2);
+  --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
+  --warn:#c98a00; --crit:#dc3c3d;
+  --mesh:rgba(255,255,255,.72);
+  --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
+  --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
+}
+html[data-theme="dark"]{
   color-scheme:dark;
+  --surface:#191919; --surface-2:#202020; --surface-3:#2f2f2f;
+  --text:#efefef; --text-2:#9c9c9c; --text-3:#6f6f6f;
+  --grid:#262626; --axis:#444444; --rule:#2c2c2c; --rule-strong:#efefef;
+  --c1:#338ced; --c2:#e76624; --c3:#00a888; --c4:#d28e05;
+  /* Fan: a clearly visible outer band, a darker inner band of the same hue, a light median. */
+  --band-outer:#3a6aa3; --band-inner:#24538a; --fan-line:#cce3fd;
+  --warn:#fbb315; --crit:#eb6263;
+  --mesh:rgba(25,25,25,.7);
+  /* Dark ramp runs the other way: low values recede into the dark surface. */
+  --seq-0:#0e3d7e; --seq-1:#1757ac; --seq-2:#2370cd; --seq-3:#338ced; --seq-4:#519ced;
+  --seq-5:#6aabf1; --seq-6:#84b9f3; --seq-7:#9dc8f7; --seq-8:#b6d5f8; --seq-9:#cce3fd;
 }
 *{box-sizing:border-box}
-html{font-size:calc(clamp(15px,1.22vw,34px)*var(--scale));background:var(--bg)}
-body{margin:0 auto;max-width:2400px;padding:1.1rem 1.6rem 2rem;background:var(--bg);color:var(--ink);
+html{font-size:calc(clamp(15px,1.22vw,34px)*var(--scale));background:var(--surface)}
+body{margin:0 auto;max-width:2400px;padding:1.1rem 1.6rem 2rem;background:var(--surface);color:var(--text);
   font-family:var(--sans);line-height:1.35;-webkit-font-smoothing:antialiased}
 b{font-weight:600}
+.num,.tile-value,.f-val,.d-val,.budget-value,.rank,.fan-facts,.tile-note,.flag-detail,.stab-tau,.hrs,.chan,
+.warm-sales,.ret-sub,.check,.lg-day b,.lg-item b,.fan-data table,.surf-table,.post-read,.surf-read,.card-note{
+  font-variant-numeric:tabular-nums}
 .strip{display:flex;justify-content:space-between;gap:1.5rem;align-items:baseline;
-  font-family:var(--mono);font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;
-  color:var(--amber);border-bottom:1px solid var(--rule2);padding-bottom:.4rem;margin-bottom:.9rem}
-.strip span:last-child{color:var(--ink2);letter-spacing:.08em;text-align:right}
+  font-size:.74rem;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--text);border-bottom:1px solid var(--rule-strong);padding-bottom:.35rem;margin-bottom:.9rem}
+.strip span:last-child{color:var(--text-2);font-weight:400;letter-spacing:.02em;text-transform:none;text-align:right;
+  font-size:.82rem}
 .block{margin-top:2.2rem}
+
+/* Status: warnings only, always an icon and a label */
+.st-warn::before,.tag-bad::before,.tag-amber::before,.hrs .over::before,.tickets tr.more i::before,
+.ret-text b.bad::before,.stab.mid .stab-text::before,.stab.bad .stab-text::before,.flag-prior .flag-text::before,
+.flag-cal.bad .flag-text::before,.san-val.bad::before,.table-note:not(.quiet)::before{
+  content:"\26A0\FE0E";display:inline-block;margin-right:.4em;color:var(--warn);font-family:var(--sans);
+  font-weight:700;letter-spacing:0;text-transform:none}
+.tag-bad::before,.check.bad .tag::before{content:"\2716\FE0E";color:var(--crit)}
+.tag-ok::before{content:"\2713\FE0E";display:inline-block;margin-right:.4em;font-weight:700}
 
 /* Tear sheet header */
 .tear-main{display:flex;flex-wrap:wrap;gap:1.1rem 3.2rem;align-items:flex-start}
 .tear-main .tile-wide{flex:1 1 18rem}
 .ident{min-width:0}
-.handle{font-family:var(--mono);font-weight:700;font-size:3.2rem;line-height:1.05;letter-spacing:-.02em;
-  overflow-wrap:anywhere;margin-top:.95rem}
-.realname{color:var(--ink2);font-size:1rem;margin-top:.35rem;display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .8rem}
-.tag-quiet{color:var(--ink2);border-color:var(--rule2);font-size:.6rem}
-.about{color:var(--ink2);font-size:.9rem;margin-top:.3rem}
+.handle{font-weight:700;font-size:3.2rem;line-height:1.05;letter-spacing:-.02em;overflow-wrap:anywhere;margin-top:.95rem}
+.realname{color:var(--text-2);font-size:1rem;margin-top:.35rem;display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .8rem}
+.tag-quiet{color:var(--text-2);border-color:var(--axis);font-size:.6rem}
+.about{color:var(--text-2);font-size:.9rem;margin-top:.3rem}
 .budget{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem 1rem;margin-top:.85rem}
 .budget-value{font-family:var(--mono);font-size:1.5rem;font-weight:600;white-space:nowrap}
 .tiles{display:flex;flex-wrap:wrap;gap:1rem 2.6rem;align-items:flex-start;flex:1 1 30rem}
-.tile-label{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2)}
+.tile-label{font-size:.68rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--text-2)}
 .tile-value{font-family:var(--mono);font-size:1.7rem;font-weight:600;line-height:1.15;margin-top:.15rem}
-.tile-hero .tile-value{font-size:3.2rem;font-weight:700;line-height:1.05;color:var(--green-ink)}
+.tile-hero .tile-value{font-size:3.2rem;font-weight:700;line-height:1.05}
 .tile-text .tile-value{font-family:var(--sans);font-size:1.5rem;line-height:1.25;max-width:26em;padding-top:.3rem}
 .stats{display:flex;flex-wrap:wrap;gap:.8rem 3.2rem;align-items:flex-start;margin-top:1.3rem;padding-top:.9rem;
   border-top:1px solid var(--rule)}
 .stats .tile-value{font-size:1.45rem}
-.tile-missing .tile-value{color:var(--ink3);font-size:1.1rem;font-weight:400}
-.tile-note{font-family:var(--mono);font-size:.7rem;color:var(--ink2);margin-top:.15rem}
+.tile-missing .tile-value{color:var(--text-3);font-size:1.1rem;font-weight:400}
+.tile-note{font-family:var(--mono);font-size:.7rem;color:var(--text-2);margin-top:.15rem}
 
 /* Header notes: prior-only and calibration */
 .flags{display:flex;flex-wrap:wrap;gap:.7rem 1.4rem;align-items:stretch;margin-top:1.2rem}
-.flag{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;padding:.55rem .9rem;border:1px solid var(--rule2);
-  background:var(--panel)}
+.flag{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;padding:.5rem .9rem;border:1px solid var(--rule);
+  background:var(--surface-2)}
 .flag-text{font-size:1.1rem;font-weight:600}
-.flag-detail{font-family:var(--mono);font-size:.7rem;color:var(--ink2)}
-.flag-prior{border-color:var(--amber);box-shadow:inset 4px 0 0 var(--amber)}
+.flag-detail{font-family:var(--mono);font-size:.7rem;color:var(--text-2)}
+.flag-prior{box-shadow:inset 3px 0 0 var(--warn)}
 .flag-prior .flag-text{font-size:1.25rem}
-.flag-cal.ok{box-shadow:inset 4px 0 0 var(--green)}
-.flag-cal.bad{border-color:var(--red);box-shadow:inset 4px 0 0 var(--red)}
+.flag-cal.bad{box-shadow:inset 3px 0 0 var(--warn)}
 
 /* Factor bars */
 .factors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem 3rem}
 .f-row{display:grid;grid-template-columns:minmax(9em,15em) minmax(6em,1fr) 9.6rem;gap:1rem;align-items:center;
   padding:.34rem 0 .2rem}
 .f-name{font-size:1rem;font-weight:500}
-.f-flag{display:inline-block;margin-left:.6em;font-family:var(--mono);font-size:.6rem;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--ink2);border:1px solid var(--rule2);padding:.05em .45em;vertical-align:middle}
+.f-flag{display:inline-block;margin-left:.6em;font-size:.6rem;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--text-2);border:1px solid var(--axis);padding:.05em .45em;vertical-align:middle}
 .f-track{position:relative;height:1.12rem;display:block}
-.f-track::before{content:"";position:absolute;left:0;right:0;top:0;height:.58rem;background:var(--panel2)}
-.f-fill{position:absolute;left:0;top:0;height:.58rem;background:var(--amber);border-radius:0 3px 3px 0}
-.whisker{position:absolute;bottom:.12rem;height:2px;background:var(--ink)}
-.whisker::before,.whisker::after{content:"";position:absolute;top:-.16rem;bottom:-.16rem;width:2px;background:var(--ink)}
+.f-track::before{content:"";position:absolute;left:0;right:0;top:0;height:.5rem;background:var(--surface-3);border-radius:0 4px 4px 0}
+.f-fill{position:absolute;left:0;top:0;height:.5rem;background:var(--c1);border-radius:0 4px 4px 0}
+.whisker{position:absolute;bottom:.12rem;height:2px;background:var(--text)}
+.whisker::before,.whisker::after{content:"";position:absolute;top:-.16rem;bottom:-.16rem;width:2px;background:var(--text)}
 .whisker::before{left:0}.whisker::after{right:0}
-.f-val{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.f-val{font-family:var(--mono);white-space:nowrap;text-align:right}
 .f-val b{font-size:1.2rem}
-.f-range{color:var(--ink2);font-size:.72rem;margin-left:.8em}
-.f-quote{color:var(--ink2);font-size:.8rem;line-height:1.3;margin:0 0 .4rem;padding-left:.7rem;
-  border-left:2px solid var(--rule2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.f-range{color:var(--text-2);font-size:.72rem;margin-left:.8em}
+.f-quote{color:var(--text-2);font-size:.8rem;line-height:1.3;margin:0 0 .4rem;padding-left:.7rem;
+  border-left:2px solid var(--rule);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .f-quote q{quotes:"\201C" "\201D"}
-.f-more{font-family:var(--mono);font-size:.62rem;color:var(--ink3);margin-left:.8em}
+.f-more{font-family:var(--mono);font-size:.62rem;color:var(--text-2);margin-left:.8em}
 
 /* Audience panel */
-.asset-grid{display:grid;gap:1.2rem;align-items:stretch}
-.card{background:var(--panel);border:1px solid var(--rule);padding:.85rem 1.1rem .8rem;min-width:0}
-.card-title{font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2);
+.asset-grid{display:grid;gap:1.2rem 2.4rem;align-items:stretch}
+.card{border-top:1px solid var(--rule);padding:.7rem 0 .6rem;min-width:0}
+.card-title{font-size:.7rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--text);
   margin-bottom:.5rem}
-.card-title span{margin-left:1.1em;letter-spacing:.04em;text-transform:none;color:var(--ink3)}
-.card-note{font-family:var(--mono);font-size:.64rem;color:var(--ink3);margin-top:.5rem}
-.card-say{font-size:.8rem;line-height:1.35;color:var(--ink2);margin-top:.5rem}
+.card-title span{margin-left:1.1em;font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-2)}
+.card-note{font-size:.7rem;color:var(--text-2);margin-top:.5rem}
+.card-say{font-size:.8rem;line-height:1.35;color:var(--text-2);margin-top:.5rem}
 .post-svg{display:block;width:100%;height:auto;outline:none}
-.post-svg:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-.post-svg text{font-family:var(--mono);fill:var(--ink2)}
+.post-svg:focus-visible,.fan-svg:focus-visible,.surf-svg:focus-visible{outline:2px solid var(--c1);outline-offset:2px}
+.post-svg text{font-family:var(--mono);fill:var(--text-2)}
 .post-svg .tick{font-size:19px}
-.post-svg .grid{stroke:var(--rule);stroke-width:1}
-.post-svg .axis{stroke:var(--rule2);stroke-width:1}
-.post-svg .med{stroke:var(--amber);stroke-width:2}
-.post-svg .med-cap{font-size:14px;letter-spacing:.12em;fill:var(--amber)}
-.post-svg .med-val{font-size:23px;font-weight:700;fill:var(--ink)}
-.post-svg .pd.org{fill:var(--ink);stroke:var(--panel);stroke-width:2}
-.post-svg .pd.spon{fill:var(--panel);stroke:var(--ink2);stroke-width:2.5}
-.post-svg .pd.on{stroke:var(--amber);stroke-width:3.5}
+.post-svg .grid{stroke:var(--grid);stroke-width:1}
+.post-svg .axis{stroke:var(--axis);stroke-width:1}
+.post-svg .med{stroke:var(--text-2);stroke-width:2;stroke-dasharray:7 6}
+.post-svg .med-cap{font-family:var(--sans);font-size:16px;font-weight:600;letter-spacing:.08em;fill:var(--text-2)}
+.post-svg .med-val{font-size:23px;font-weight:700;fill:var(--text)}
+.post-svg .pd.org{fill:var(--c1);stroke:var(--surface);stroke-width:2}
+.post-svg .pd.spon{fill:var(--surface);stroke:var(--c2);stroke-width:2.5}
+.post-svg .pd.on{stroke:var(--text);stroke-width:3}
 .post-svg .phit{fill:transparent;cursor:pointer}
-.post-legend{display:flex;flex-wrap:wrap;gap:.2rem 1.5rem;font-family:var(--mono);font-size:.7rem;color:var(--ink2);
-  margin-top:.35rem}
+.post-legend{display:flex;flex-wrap:wrap;gap:.2rem 1.5rem;font-size:.74rem;color:var(--text-2);margin-top:.35rem}
 .post-legend i{display:inline-block;vertical-align:middle;margin-right:.55em}
-.k-org{width:.7rem;height:.7rem;border-radius:50%;background:var(--ink)}
-.k-spon{width:.7rem;height:.7rem;border-radius:50%;border:2px solid var(--ink2)}
-.k-med{width:1.3rem;height:2px;background:var(--amber)}
-.post-read{font-family:var(--mono);font-size:.74rem;color:var(--ink);margin-top:.45rem;min-height:1.3em}
+.k-org{width:.7rem;height:.7rem;border-radius:50%;background:var(--c1)}
+.k-spon{width:.7rem;height:.7rem;border-radius:50%;border:2px solid var(--c2)}
+.k-med{width:1.3rem;height:0;border-top:2px dashed var(--text-2)}
+.post-read{font-family:var(--mono);font-size:.74rem;color:var(--text);margin-top:.45rem;min-height:1.3em}
 .dgroup+.dgroup{margin-top:.75rem}
-.dg-title{font-family:var(--mono);font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);
+.dg-title{font-size:.64rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--text-2);
   margin-bottom:.15rem}
 .drow{display:grid;grid-template-columns:minmax(4.5em,8em) minmax(3em,1fr) 3em;gap:.7rem;align-items:center;
   padding:.13rem 0}
 .d-label{font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.d-track{position:relative;height:.42rem;background:var(--panel2)}
-.d-fill{position:absolute;left:0;top:0;bottom:0;background:var(--ink2);border-radius:0 2px 2px 0}
-.d-val{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:.95rem;text-align:right}
+.d-track{position:relative;height:.42rem;background:var(--surface-3);border-radius:0 4px 4px 0}
+.d-fill{position:absolute;left:0;top:0;bottom:0;background:var(--c1);border-radius:0 4px 4px 0}
+.d-val{font-family:var(--mono);font-size:.95rem;text-align:right}
 .ret-row{display:grid;grid-template-columns:3.4em minmax(0,1fr);gap:0 .8rem;align-items:baseline;padding:.4rem 0;
   border-bottom:1px solid var(--rule)}
-.ret-win{font-family:var(--mono);font-weight:700;color:var(--amber);font-size:1.05rem}
+.ret-win{font-family:var(--mono);font-weight:700;color:var(--text);font-size:1.05rem}
 .ret-text{font-size:1.02rem}
 .ret-text b{font-family:var(--mono);font-size:1.35rem}
-.ret-text b.bad{color:var(--red-ink);font-size:1.1rem}
-.ret-sub{grid-column:2;font-family:var(--mono);font-size:.68rem;color:var(--ink2)}
+.ret-text b.bad{font-family:var(--sans);font-size:1.1rem}
+.ret-sub{grid-column:2;font-family:var(--mono);font-size:.68rem;color:var(--text-2)}
 .mini-stats{display:flex;flex-wrap:wrap;gap:.6rem 2.2rem;margin-top:.8rem}
 .mini-stats .tile-value{font-size:1.5rem}
 
 /* Trade tickets */
 .table-wrap{overflow-x:auto}
 table.tickets{width:100%;border-collapse:collapse}
-.tickets th{font-family:var(--mono);font-size:.66rem;font-weight:500;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--ink2);text-align:left;padding:0 .6rem .5rem;border-bottom:1px solid var(--rule2);white-space:nowrap;
+.tickets th{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--text-2);text-align:left;padding:0 .6rem .5rem;border-bottom:1px solid var(--axis);white-space:nowrap;
   vertical-align:bottom}
 .tickets td{padding:.7rem .6rem;border-bottom:1px solid var(--rule);vertical-align:middle}
 .tickets .c-num{text-align:right;width:1%;white-space:nowrap}
@@ -2314,218 +3039,278 @@ table.tickets{width:100%;border-collapse:collapse}
 .tickets .c-rank,.tickets .c-fmt{width:1%}
 .tickets .c-prod{min-width:11em}
 .tickets th.c-rank,.tickets td.c-rank{padding-left:.3rem;padding-right:.2rem}
-.tickets tr.charted td{background:var(--panel)}
-.tickets tr.charted td.c-rank{box-shadow:inset 3px 0 0 var(--green)}
-.rank{font-family:var(--mono);font-weight:700;color:var(--amber);font-size:1.15rem;padding-left:.5rem}
+.tickets tr.charted td.c-rank{box-shadow:inset 2px 0 0 var(--text)}
+.rank{font-family:var(--mono);font-weight:700;color:var(--text);font-size:1.15rem;padding-left:.5rem}
 .prod{font-size:1.2rem;font-weight:600;line-height:1.2}
-.seg{color:var(--ink2);font-size:.82rem;margin-top:.15rem}
-.tag{display:inline-block;font-family:var(--mono);font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;
-  color:var(--ink);border:1px solid var(--rule2);padding:.12em .55em;white-space:nowrap}
-.tag-bad{color:var(--red-ink);border-color:var(--red);margin:0 .7em 0 0}
+.seg{color:var(--text-2);font-size:.82rem;margin-top:.15rem}
+.tag{display:inline-block;font-size:.66rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--text);border:1px solid var(--axis);padding:.12em .55em;white-space:nowrap}
+.tag-bad{margin:0 .7em 0 0}
 .prod .tag-bad{margin:0 0 0 .7em;vertical-align:middle}
-.tag-amber{color:var(--amber);border-color:var(--amber)}
-.tag-ok{color:var(--green-ink);border-color:var(--green)}
 .check .tag-bad{margin:0}
-.num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:1.15rem;white-space:nowrap}
+.num{font-family:var(--mono);font-size:1.15rem;white-space:nowrap}
 .num.big{font-size:1.5rem;font-weight:700}
-.num.good{color:var(--green-ink)}
-.num.bad{color:var(--red-ink)}
-.muted{color:var(--ink3)}
-.meter{position:relative;height:.34rem;width:6.5rem;background:var(--panel2);margin:.3rem 0 0 auto}
-.meter-fill{position:absolute;left:0;top:0;bottom:0;border-radius:0 2px 2px 0}
-.meter-fill.good{background:var(--green)}
-.meter-fill.bad{background:var(--red)}
-.meter-half{position:absolute;left:50%;top:-.14rem;bottom:-.14rem;width:1px;background:var(--ink2)}
-.range-text .to{color:var(--ink2);font-size:.8em;margin:0 .5em}
-.range-text .dn{color:var(--red);margin-right:.15em}
-.range-text .up{color:var(--green);margin-right:.15em}
-.range{position:relative;height:.34rem;width:100%;min-width:8rem;background:var(--panel2);margin-top:.3rem}
-.range-seg{position:absolute;top:0;bottom:0;background:var(--ink2);border-radius:2px}
-.range-med{position:absolute;top:-.16rem;bottom:-.16rem;width:3px;margin-left:-1.5px;background:var(--ink);
-  box-shadow:0 0 0 1.5px var(--bg)}
-.c-risk{color:var(--ink2);font-size:.92rem;min-width:9em;width:21%}
-.tickets th.c-rph{color:var(--amber)}
-.tickets tr td.c-rph{background:rgba(255,176,32,.07);box-shadow:inset 1px 0 0 var(--rule2),inset -1px 0 0 var(--rule2)}
-.num.rph{font-size:1.6rem;font-weight:700;color:var(--amber)}
-.meter-fill.amber{background:var(--amber)}
-.hrs{font-family:var(--mono);font-size:.68rem;color:var(--ink2);margin-top:.3rem;white-space:nowrap}
+.muted{color:var(--text-3)}
+.meter{position:relative;height:.34rem;width:6.5rem;background:var(--surface-3);margin:.3rem 0 0 auto;border-radius:0 4px 4px 0}
+.meter-fill{position:absolute;left:0;top:0;bottom:0;border-radius:0 4px 4px 0;background:var(--c1)}
+.meter-half{position:absolute;left:50%;top:-.14rem;bottom:-.14rem;width:1px;background:var(--text-2)}
+.range-text .to{color:var(--text-2);font-family:var(--sans);font-size:.8em;margin:0 .45em}
+.range{position:relative;height:.34rem;width:100%;min-width:8rem;background:var(--surface-3);margin-top:.3rem}
+.range-seg{position:absolute;top:0;bottom:0;background:var(--band-inner);border-radius:4px}
+.range-med{position:absolute;top:-.16rem;bottom:-.16rem;width:2px;margin-left:-1px;background:var(--c1);
+  box-shadow:0 0 0 2px var(--surface)}
+.c-risk{color:var(--text-2);font-size:.92rem;min-width:9em;width:21%}
+.risk-text{color:var(--text)}
+.risk-text+.risk-text{margin-top:.25rem}
+.risk-text.none{color:var(--text-3)}
+.tickets th.c-rph{color:var(--text);font-weight:700}
+.tickets tr td.c-rph{background:var(--surface-2)}
+.num.rph{font-size:1.6rem;font-weight:700}
+.hrs{font-family:var(--mono);font-size:.68rem;color:var(--text-2);margin-top:.3rem;white-space:nowrap}
 .hrs span{display:block}
-.hrs .over{color:var(--red-ink)}
+.hrs .over{color:var(--text);font-family:var(--sans);font-size:.72rem}
 .fmt-inline{display:none;margin-right:.7em}
-.tickets tr.sep td{padding:1.3rem .75rem .45rem;font-family:var(--mono);font-size:.68rem;letter-spacing:.12em;
-  text-transform:uppercase;color:var(--ink2);border-bottom:1px solid var(--rule2)}
-.tickets tr.over-budget td{opacity:.82}
+.tickets tr.sep td{padding:1.3rem .75rem .45rem;font-size:.7rem;font-weight:700;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--text-2);border-bottom:1px solid var(--axis)}
+.tickets tr.over-budget td{opacity:.86}
 .tickets tr.over-budget td.c-rph{opacity:1}
-.tickets .num.small{font-size:.95rem;font-weight:500;color:var(--ink2)}
-.tickets .num.small.good{color:var(--ink2)}
-.tickets.saturated th.c-p{color:var(--ink3)}
+.tickets .num.small{font-size:.95rem;font-weight:500;color:var(--text-2)}
+.tickets.saturated th.c-p{color:var(--text-3)}
 .tickets.saturated .c-p .meter{width:4rem;opacity:.6}
-.tickets.saturated .num.big.good{color:var(--amber)}
-.table-note{margin:.7rem 0 0;padding:.45rem .8rem;font-size:.92rem;color:var(--ink);background:var(--panel);
-  border:1px solid var(--rule2);box-shadow:inset 3px 0 0 var(--amber)}
-.table-note::before{content:"Note";font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;
-  color:var(--amber);margin-right:.9em}
-.table-note.quiet{background:none;border-color:transparent;box-shadow:none;color:var(--ink2);font-size:.82rem;
-  padding:.2rem 0 0}
-.table-note.quiet::before{content:none}
+.table-note{margin:.7rem 0 0;padding:.45rem .8rem;font-size:.92rem;color:var(--text);background:var(--surface-2);
+  border-left:3px solid var(--warn)}
+.table-note.quiet{background:none;border:0;color:var(--text-2);font-size:.82rem;padding:.2rem 0 0}
+.table-foot{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:2.4rem}
 .c-san{min-width:6rem}
 .san-val{font-size:1.05rem}
-.san-val.bad{color:var(--red-ink)}
+.san-val.bad{color:var(--text)}
 .san{position:relative;height:.7rem;width:7rem;margin:.35rem 0 0 auto}
-.san::before{content:"";position:absolute;left:0;right:0;top:.3rem;height:1px;background:var(--rule2)}
-.san-band{position:absolute;top:.15rem;height:.4rem;background:var(--panel2);border-left:1px solid var(--ink3);
-  border-right:1px solid var(--ink3)}
-.san-dot{position:absolute;top:.05rem;width:.6rem;height:.6rem;margin-left:-.3rem;border-radius:50%;background:var(--ink);
-  box-shadow:0 0 0 2px var(--bg)}
-.strip span.ideas{margin-left:1.2em;padding:.1em .6em;border:1px solid var(--rule2);color:var(--ink2);letter-spacing:.06em}
-.tickets tr.more td{padding:.55rem .75rem;color:var(--ink2);font-size:.86rem;border-bottom:1px solid var(--rule)}
-.tickets tr.more .more-label{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;
-  color:var(--ink2);margin-right:.6em}
+.san::before{content:"";position:absolute;left:0;right:0;top:.3rem;height:1px;background:var(--axis)}
+.san-band{position:absolute;top:.15rem;height:.4rem;background:var(--surface-3);border-left:1px solid var(--text-3);
+  border-right:1px solid var(--text-3)}
+.san-dot{position:absolute;top:.05rem;width:.6rem;height:.6rem;margin-left:-.3rem;border-radius:50%;background:var(--c1);
+  box-shadow:0 0 0 2px var(--surface)}
+.strip span.ideas{margin-left:1.2em;padding:.1em .6em;border:1px solid var(--axis);color:var(--text-2);font-weight:600;
+  letter-spacing:.04em}
+.tickets tr.more td{padding:.55rem .75rem;color:var(--text-2);font-size:.86rem;border-bottom:1px solid var(--rule)}
+.tickets tr.more .more-label{font-size:.68rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--text-2);margin-right:.6em}
 .tickets tr.more .more-item{white-space:nowrap}
-.tickets tr.more b{font-family:var(--mono);font-weight:500;color:var(--ink);margin-left:.3em}
-.tickets tr.more i{font-style:normal;color:var(--red-ink);font-size:.85em;margin-left:.3em}
-.chan{margin-top:.3rem;font-family:var(--mono);font-size:.66rem;color:var(--ink2);white-space:nowrap}
-.chan-bar{display:block;position:relative;height:.3rem;width:6.5rem;margin:0 0 .2rem auto;background:var(--ink3)}
-.chan-warm{position:absolute;left:0;top:0;bottom:0;background:var(--amber)}
-.chan b{font-weight:500;color:var(--ink)}
+.tickets tr.more b{font-family:var(--mono);font-weight:500;color:var(--text);margin-left:.3em}
+.tickets tr.more i{font-style:normal;color:var(--text);font-size:.85em;margin-left:.3em}
+.chan{margin-top:.3rem;font-family:var(--mono);font-size:.66rem;color:var(--text-2);white-space:nowrap}
+.chan-bar{display:flex;gap:2px;position:relative;height:.3rem;width:6.5rem;margin:0 0 .2rem auto}
+.chan-bar i{display:block;height:100%}
+.chan-bar .cs{background:var(--c1);border-radius:0 4px 4px 0;flex:1 1 0}
+.chan-bar .cw{background:var(--c2)}
+.chan b{font-weight:500;color:var(--text)}
 .chan-share{display:none}
-.chan.only.warm{color:var(--amber)}
+.chan.only.warm{color:var(--text-2);font-family:var(--sans);font-size:.72rem}
+.sw{display:inline-block;width:.7rem;height:.45rem;margin:0 .35em 0 .9em;vertical-align:.08em}
+.sw:first-child{margin-left:0}
+.sw.c1{background:var(--c1)}.sw.c2{background:var(--c2)}
 .warm-big{font-size:1.1rem;margin:.4rem 0 .6rem}
 .warm-big b{font-family:var(--mono);font-size:2.4rem;font-weight:700;margin-right:.3em}
-.warm-say{margin-top:.8rem;padding:.45rem .7rem;box-shadow:inset 3px 0 0 var(--amber);background:var(--panel2);font-size:.95rem}
+.warm-say{margin-top:.8rem;padding:.45rem .7rem;border-left:3px solid var(--text);background:var(--surface-2);font-size:.95rem}
 .warm-rates .drow{grid-template-columns:minmax(8em,20em) minmax(3em,1fr) 3.6em 6em}
-.warm-sales{font-family:var(--mono);font-size:.75rem;color:var(--ink2);text-align:right;white-space:nowrap}
-.warm-split .d-label i{font-style:normal;font-family:var(--mono);font-size:.75em;color:var(--ink3);margin-left:.4em}
-.warm-rate .d-label i{font-style:normal;color:var(--ink2);margin-left:.4em}
-.tickets tr.infeasible td{opacity:.55}
-.tickets tr.infeasible td.c-risk{color:var(--ink);opacity:1}
-.tickets tr.infeasible td.c-rph{background:none;box-shadow:none}
-.out-label{display:block;font-family:var(--mono);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--red-ink);margin-bottom:.15rem}
+.warm-sales{font-family:var(--mono);font-size:.75rem;color:var(--text-2);text-align:right;white-space:nowrap}
+.warm-split .d-label i{font-style:normal;font-family:var(--mono);font-size:.75em;color:var(--text-2);margin-left:.4em}
+.warm-rate .d-label i{font-style:normal;color:var(--text-2);margin-left:.4em}
+.tickets tr.infeasible td{opacity:.6}
+.tickets tr.infeasible td.c-risk{color:var(--text);opacity:1}
+.tickets tr.infeasible td.c-rph{background:none}
+.out-label{display:block;font-size:.64rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--text-2);margin-bottom:.15rem}
 
-/* Why this product: drivers waterfall */
+/* Why this product: horizontal waterfall */
 .why-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .9rem}
 .why-foot{display:flex;flex-direction:column;align-items:flex-start}
 .stab{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .9rem;margin:.55rem 0 0;padding:.3rem .75rem;
-  border:1px solid var(--rule2);background:var(--panel);font-size:1rem;font-weight:600}
-.stab.ok{box-shadow:inset 3px 0 0 var(--green)}
-.stab.mid{box-shadow:inset 3px 0 0 var(--amber)}
-.stab.bad{box-shadow:inset 3px 0 0 var(--red);border-color:var(--red)}
-.stab-tau{font-family:var(--mono);font-size:.72rem;font-weight:400;color:var(--ink2)}
+  border:1px solid var(--rule);background:var(--surface-2);font-size:1rem;font-weight:600}
+.stab.mid,.stab.bad{box-shadow:inset 3px 0 0 var(--warn)}
+.stab-tau{font-family:var(--mono);font-size:.72rem;font-weight:400;color:var(--text-2)}
 .drivers td.d-why{width:46%;max-width:0}
 .drivers .why-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .drivers tr.open .why-text{white-space:normal;overflow:visible}
 .drivers tr.wf-step,.drivers tr.wf-total{cursor:pointer}
 .why-title .rank{padding-left:0;font-size:1.6rem}
-.why h2{margin:0;font-size:1.9rem;font-weight:600;line-height:1.15}
+.why h2{margin:0;font-size:1.9rem;font-weight:700;line-height:1.15}
 .why .thesis{font-size:1.05rem;margin:.5rem 0 0}
 .why-sum{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.6rem 2rem;margin:1.2rem 0 1.1rem}
-.why-sum .tile-value{font-size:2.6rem;font-weight:700;line-height:1.05}
-.why-sum .tile-value.hi{color:var(--green-ink)}
-.why-arrow{font-family:var(--mono);font-size:1.5rem;font-weight:600;color:var(--ink2);padding-bottom:.25rem}
-.why-arrow::before{content:"\2192";margin-right:.5em;color:var(--ink3)}
-.why-arrow::after{content:"\2192";margin-left:.5em;color:var(--ink3)}
-.why-unit{font-size:1rem;color:var(--ink);padding-bottom:.35rem}
-.why-unit span{display:block;font-family:var(--mono);font-size:.68rem;color:var(--ink3);margin-top:.15rem}
+.why-sum .tile-value{font-size:2.6rem;font-weight:500;line-height:1.05}
+.why-sum .tile-value.hi{font-weight:700}
+.why-arrow{font-family:var(--mono);font-size:1.5rem;font-weight:600;color:var(--text-2);padding-bottom:.25rem}
+.why-arrow::before{content:"\2192";margin-right:.5em;color:var(--text-3)}
+.why-arrow::after{content:"\2192";margin-left:.5em;color:var(--text-3)}
+.why-unit{font-size:1rem;color:var(--text);padding-bottom:.35rem}
+.why-unit span{display:block;font-family:var(--mono);font-size:.68rem;color:var(--text-2);margin-top:.15rem}
+.tile-unit{font-size:.74rem;color:var(--text-2);margin-top:.2rem}
+.drivers th .th-unit{display:block;font-weight:400;letter-spacing:0;text-transform:none;margin-top:.1rem}
 table.drivers{width:100%;border-collapse:collapse}
-.drivers th{font-family:var(--mono);font-size:.66rem;font-weight:500;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--ink2);text-align:left;padding:0 .9rem .5rem;border-bottom:1px solid var(--rule2);white-space:nowrap}
+.drivers th{font-size:.68rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--text-2);text-align:left;padding:0 .9rem .5rem;border-bottom:1px solid var(--axis);white-space:nowrap}
+.drivers th.d-mult,.drivers th.d-rate{text-align:right}
 .drivers td{padding:.72rem .9rem;border-bottom:1px solid var(--rule);vertical-align:middle}
 .drivers .d-mult,.drivers .d-rate{text-align:right;white-space:nowrap}
 .drivers th.d-step,.drivers td.d-step{padding-left:.9rem}
 .drivers td.d-step{font-size:1.2rem;font-weight:600;white-space:nowrap}
 .drivers .d-bar{width:24%;min-width:11rem}
-.drivers td.d-why{color:var(--ink2);font-size:.95rem}
-.drivers tr.wf-total td{background:var(--panel)}
-.drivers tr.wf-total td.d-step{box-shadow:inset 3px 0 0 var(--ink2)}
-.drivers tr.wf-final td.d-step{box-shadow:inset 3px 0 0 var(--green)}
-.drivers tr.wf-final td.d-rate .num{color:var(--green-ink)}
-.drivers tr.wf-final td{border-bottom-color:var(--rule2)}
-.drivers .arrow{font-size:.62em;margin-right:.45em;vertical-align:.12em}
-.drivers tr.up .mult{color:var(--green-ink)}
-.drivers tr.down .mult{color:var(--red-ink)}
-.drivers tr.flat .mult{color:var(--ink3);font-weight:500}
-.drivers .mult-all{color:var(--ink2);font-size:.95rem}
+.drivers td.d-bar{position:relative}
+.drivers td.d-why{color:var(--text-2);font-size:.95rem}
+.drivers tr.wf-total td{background:var(--surface-2)}
+.drivers tr.wf-final td{border-bottom-color:var(--axis)}
+.drivers tr.wf-final td.d-rate .num{font-weight:700}
+.drivers .arrow{font-size:.62em;margin-right:.45em;vertical-align:.12em;color:var(--text-2)}
+.drivers .mult{color:var(--text)}
+.drivers tr.flat .mult{color:var(--text-3);font-weight:500}
+.drivers .mult-all{color:var(--text-2);font-size:.95rem}
 .drivers td.d-rate .num{font-size:1.5rem}
-.wf{position:relative;height:1rem;border-left:1px solid var(--rule2)}
-.wf-seg{position:absolute;top:.12rem;bottom:.12rem;min-width:3px;border-radius:2px}
-.wf-seg.base{background:var(--ink2);border-radius:0 3px 3px 0}
-.wf-seg.final{background:var(--ink);border-radius:0 3px 3px 0}
-.wf-seg.up{background:var(--green)}
-.wf-seg.down{background:var(--red)}
-.wf-seg.flat{background:var(--ink3);margin-left:-1px}
+.wf{position:relative;height:1rem}
+.wf-seg{position:absolute;top:.22rem;bottom:.22rem;min-width:2px}
+.wf-seg.base{background:var(--text-2);border-radius:0 4px 4px 0}
+.wf-seg.final{background:var(--text);border-radius:0 4px 4px 0}
+.wf-seg.up{background:var(--pos);border-radius:0 4px 4px 0}
+.wf-seg.down{background:var(--neg);border-radius:4px 0 0 4px}
+.wf-seg.flat{background:var(--text-3);margin-left:-1px}
+.wf-run{position:absolute;width:0;border-left:1px solid var(--text-2);margin-left:-.5px;
+  left:calc(.9rem + (100% - 1.8rem) * var(--f))}
+.wf-run.in{top:0;height:50%}
+.wf-run.out{top:50%;bottom:0}
+.wf-key{display:inline-block;width:.9rem;height:.45rem;margin:0 .3em 0 .9em;vertical-align:.05em}
+.wf-key.up{background:var(--pos);border-radius:0 3px 3px 0}
+.wf-key.down{background:var(--neg);border-radius:3px 0 0 3px}
+.wf-key.run{width:0;height:.8rem;border-left:1px solid var(--text-2);vertical-align:-.1em}
+.drivers th .wf-legend{font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-2)}
 .check{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .9rem;margin:1rem 0 0;font-family:var(--mono);
-  font-size:.95rem;line-height:1.5;color:var(--ink)}
-.check.bad{color:var(--red-ink)}
-.check .tag{flex:none}
+  font-size:.95rem;line-height:1.5;color:var(--text)}
+.check .tag{flex:none;font-family:var(--sans)}
 
-/* Fan charts */
-.charts{display:grid;gap:1.4rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+/* Fan charts and launch week */
+.charts{display:grid;gap:1.4rem 2.4rem;grid-template-columns:repeat(2,minmax(0,1fr))}
 .charts-1{grid-template-columns:minmax(0,1fr)}
 .launch{margin-top:1.2rem;max-width:58rem}
 .launch-svg{display:block;width:100%;height:auto;margin-top:.5rem}
-.launch-svg text{font-family:var(--mono);fill:var(--ink2)}
+.launch-svg text{font-family:var(--mono);fill:var(--text-2)}
 .launch-svg .tick{font-size:19px}
-.launch-svg .lval{font-size:22px;font-weight:700;fill:var(--ink)}
-.launch-svg .axis{stroke:var(--rule2);stroke-width:1}
-.launch-svg .lbar{fill:var(--ink2)}
-.launch-svg .lbar.close{fill:var(--amber)}
-.launch-svg .tick.close{fill:var(--amber)}
+.launch-svg .lval{font-size:22px;font-weight:700;fill:var(--text)}
+.launch-svg .axis{stroke:var(--axis);stroke-width:1}
+.launch-svg .lbar{fill:var(--c1)}
+.launch-svg .lhit{fill:transparent}
+.launch-svg .tick.close{font-family:var(--sans);font-size:17px;fill:var(--text-2)}
 .charts-3{grid-template-columns:repeat(3,minmax(0,1fr))}
-.fan{background:var(--panel);border:1px solid var(--rule);padding:1rem 1.2rem .9rem;min-width:0}
+.fan{border-top:1px solid var(--rule);padding:.8rem 0 .6rem;min-width:0}
 .fan-head{display:flex;align-items:baseline;gap:.8rem}
 .fan-head .rank{padding-left:0;font-size:1.3rem}
-.fan h3{margin:0;font-size:1.4rem;font-weight:600;line-height:1.2}
-.fan-facts{font-family:var(--mono);font-size:.78rem;color:var(--ink2);margin-top:.3rem}
-.legend{display:flex;flex-wrap:wrap;gap:.3rem 2rem;align-items:flex-end;margin:.8rem 0 .3rem;
-  font-family:var(--mono);font-variant-numeric:tabular-nums}
-.lg-day{color:var(--ink2);font-size:.8rem;letter-spacing:.1em;min-width:3.4em}
-.lg-day b{display:block;color:var(--ink);font-size:1.45rem;font-weight:700;letter-spacing:0;line-height:1.25}
+.fan h3{margin:0;font-size:1.4rem;font-weight:700;line-height:1.2}
+.fan-facts{font-family:var(--mono);font-size:.78rem;color:var(--text-2);margin-top:.3rem}
+.legend{display:flex;flex-wrap:wrap;gap:.3rem 2.2rem;align-items:flex-end;margin:.8rem 0 .3rem}
+.lg-day{color:var(--text-2);font-size:.74rem;font-weight:600;letter-spacing:.08em;min-width:3.4em}
+.lg-day b{display:block;font-family:var(--mono);color:var(--text);font-size:1.45rem;font-weight:700;letter-spacing:0;line-height:1.25}
 .lg-item{display:inline-grid;grid-template-columns:auto 1fr;column-gap:.5rem;align-items:center;white-space:nowrap}
-.lg-item b{grid-column:1 / -1;font-size:1.45rem;font-weight:700;min-width:4em;line-height:1.25}
-.lg-name{color:var(--ink2);font-size:.8rem;letter-spacing:.08em}
-.key{display:inline-block;width:1.5rem;height:4px;border-radius:2px}
-.key.s-p90{background:var(--green)}
-.key.s-p50{background:var(--ink)}
-.key.s-p10{background:var(--red)}
+.lg-item b{grid-column:1 / -1;font-family:var(--mono);font-size:1.45rem;font-weight:700;min-width:4em;line-height:1.25}
+.lg-item.lg-band b{font-weight:500}
+.lg-name{color:var(--text-2);font-size:.78rem}
+.key{display:inline-block;width:1.5rem}
+.key.k-line{height:0;border-top:2px solid var(--fan-line)}
+.key.k-outer{height:.7rem;background:var(--band-outer)}
+.key.k-inner{height:.7rem;background:var(--band-inner)}
 .fan-svg{display:block;width:100%;height:auto;outline:none;touch-action:pan-y}
-.fan-svg:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
-.fan-svg text{font-family:var(--mono);fill:var(--ink2)}
-.fan-svg .tick{font-size:21px}
-.fan-svg .axis-title{font-size:16px;letter-spacing:.14em;fill:var(--ink3)}
-.fan-svg .end-label{font-size:21px;font-weight:600;fill:var(--ink)}
-.fan-svg .grid{stroke:var(--rule);stroke-width:1}
-.fan-svg .axis{stroke:var(--rule2);stroke-width:1}
-.fan-svg .band{fill:var(--ink);fill-opacity:.07}
-.fan-svg .line{fill:none;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
-.fan-svg .line.s-p50{stroke:var(--ink);stroke-width:4}
-.fan-svg .line.s-p90{stroke:var(--green)}
-.fan-svg .line.s-p10{stroke:var(--red)}
-.fan-svg .end,.fan-svg .dot{stroke:var(--panel);stroke-width:2.5}
-.fan-svg .s-p90.end,.fan-svg .s-p90.dot{fill:var(--green)}
-.fan-svg .s-p50.end,.fan-svg .s-p50.dot{fill:var(--ink)}
-.fan-svg .s-p10.end,.fan-svg .s-p10.dot{fill:var(--red)}
-.fan-svg .leader{stroke:var(--ink3);stroke-width:1}
-.fan-svg .cross{stroke:var(--ink2);stroke-width:1}
+.fan-svg text{font-family:var(--mono);fill:var(--text-2)}
+.fan-svg .tick{font-size:20px}
+.fan-svg .axis-title{font-family:var(--sans);font-size:17px;fill:var(--text-2)}
+.fan-svg .end-label{font-size:20px;fill:var(--text-2)}
+.fan-svg .end-label.s-p50{font-weight:700;fill:var(--text)}
+.fan-svg .grid{stroke:var(--grid);stroke-width:1}
+.fan-svg .axis{stroke:var(--axis);stroke-width:1}
+.fan-svg .band.b-outer{fill:var(--band-outer)}
+.fan-svg .band.b-inner{fill:var(--band-inner)}
+.fan-svg .line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.fan-svg .line.s-p50{stroke:var(--fan-line);stroke-width:2}
+.fan-svg .end.s-p50,.fan-svg .dot.s-p50{fill:var(--fan-line);stroke:var(--surface);stroke-width:2}
+.fan-svg .dot.s-p90,.fan-svg .dot.s-p10{fill:var(--surface);stroke:var(--fan-line);stroke-width:2}
+.fan-svg .leader{stroke:var(--text-3);stroke-width:1}
+.fan-svg .cross{stroke:var(--text-2);stroke-width:1}
 .fan-svg .hit{fill:transparent;cursor:crosshair}
-.thesis{color:var(--ink2);font-size:.92rem;margin:.5rem 0 .2rem;max-width:60em}
-.fan-data{margin-top:.5rem;font-family:var(--mono);font-size:.74rem;color:var(--ink2)}
-.fan-data summary{cursor:pointer;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
-.fan-data summary:hover{color:var(--ink2)}
-.fan-data table{border-collapse:collapse;margin-top:.5rem;font-variant-numeric:tabular-nums;font-size:.9rem}
+.thesis{color:var(--text-2);font-size:.92rem;margin:.5rem 0 .2rem;max-width:60em}
+.fan-data{margin-top:.5rem;font-size:.74rem;color:var(--text-2)}
+.fan-data summary{cursor:pointer;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-2)}
+.fan-data summary:hover{color:var(--text)}
+.fan-data table{border-collapse:collapse;margin-top:.5rem;font-family:var(--mono);font-size:.9rem}
 .fan-data th,.fan-data td{text-align:right;padding:.2rem 1.4rem .2rem 0;border-bottom:1px solid var(--rule)}
-.fan-data th{font-weight:500;color:var(--ink3)}
-.fan-data td{color:var(--ink)}
-.empty{color:var(--ink2)}
+.fan-data th{font-family:var(--sans);font-weight:600;color:var(--text-2)}
+.fan-data td{color:var(--text)}
+.fan-note{font-size:.74rem;color:var(--text-2);margin:.35rem 0 0}
+.empty{color:var(--text-2)}
+.fan-empty{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:.4rem;aspect-ratio:960/470;margin-top:.8rem;padding:0 2rem;border:1px dashed var(--axis);background:var(--surface-2)}
+.fan-empty p{margin:0;font-size:1.3rem;font-weight:600;color:var(--text)}
+.fan-empty span{font-family:var(--mono);font-size:.78rem;color:var(--text-2)}
+
+/* Decision surface */
+.surf-wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,22rem);gap:1rem 2.4rem;align-items:start}
+.surf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:.4rem}
+.surf-bar button{font:inherit;font-size:.78rem;font-weight:600;color:var(--text-2);background:none;
+  border:1px solid var(--axis);padding:.25rem .8rem;cursor:pointer}
+.surf-bar button[aria-pressed="true"]{color:var(--surface);background:var(--text);border-color:var(--text)}
+.surf-bar .surf-reset{margin-left:auto;font-weight:400}
+.surf-bar .surf-hint{font-size:.74rem;color:var(--text-2)}
+.surf-view[hidden]{display:none}
+.surf-svg{display:block;width:100%;height:auto;outline:none;cursor:grab;touch-action:none;overflow:visible}
+.surf-svg.dragging{cursor:grabbing}
+.surf-svg text,.heat-svg text{font-family:var(--mono);fill:var(--text-2)}
+.surf-svg .s-tick,.heat-svg .s-tick{font-size:18px}
+.surf-svg .s-title,.heat-svg .s-title{font-family:var(--sans);font-size:18px;fill:var(--text-2)}
+.surf-svg .s-floor{fill:none;stroke:var(--axis);stroke-width:1}
+.surf-svg .s-grid{stroke:var(--grid);stroke-width:1}
+.surf-svg .s-axis{stroke:var(--axis);stroke-width:1}
+.surf-svg .s-face{stroke:var(--mesh);stroke-width:1}
+.surf-svg .s-drop{stroke:var(--text);stroke-width:1.5;stroke-dasharray:5 4}
+.surf-svg .s-here,.heat-svg .s-here{fill:var(--text);stroke:var(--surface);stroke-width:2.5}
+.s-pill{fill:var(--surface);stroke:var(--text-2);stroke-width:1px;vector-effect:non-scaling-stroke}
+.surf-svg .s-pill-t,.heat-svg .s-pill-t{font-family:var(--sans);font-size:21px;font-weight:700;fill:var(--text)}
+.surf-svg .s-pill-s,.heat-svg .s-pill-s{font-family:var(--mono);font-size:21px;font-weight:500;fill:var(--text)}
+.s-lead-halo{stroke:var(--surface);stroke-width:5;stroke-linecap:round}
+.s-lead{stroke:var(--text);stroke-width:1.5}
+.surf-svg .s-ring{fill:none;stroke:var(--text);stroke-width:2}
+.surf-svg .s-hit{fill:transparent}
+.q0{fill:var(--seq-0)}.q1{fill:var(--seq-1)}.q2{fill:var(--seq-2)}.q3{fill:var(--seq-3)}.q4{fill:var(--seq-4)}
+.q5{fill:var(--seq-5)}.q6{fill:var(--seq-6)}.q7{fill:var(--seq-7)}.q8{fill:var(--seq-8)}.q9{fill:var(--seq-9)}
+.heat-svg{display:block;width:100%;height:auto}
+.heat-svg .hm-cell{stroke:var(--surface);stroke-width:2}
+.heat-svg .s-here{fill:none;stroke:var(--text);stroke-width:3}
+.heat-svg .s-here-ring{fill:none;stroke:var(--surface);stroke-width:7}
+.ramp{display:flex;gap:2px;margin:.3rem 0 .15rem}
+.ramp i{flex:1 1 0;height:.7rem}
+.ramp-ticks{display:flex;justify-content:space-between;font-family:var(--mono);font-size:.72rem;color:var(--text-2)}
+.surf-main{min-width:0}
+.surf-side .tile+.tile{margin-top:.9rem}
+.surf-side .tile-value.big{font-size:2.6rem;font-weight:700}
+.surf-side .tile-value.sm{font-size:1.15rem;font-weight:500}
+.surf-legend{margin-top:1.2rem}
+.surf-read{margin-top:1rem;padding-top:.6rem;border-top:1px solid var(--rule);font-family:var(--mono);font-size:.82rem;
+  color:var(--text);min-height:3.4em}
+.surf-notes{margin-top:.8rem;font-size:.76rem;color:var(--text-2)}
+.surf-caption{margin:.4rem 0 0;font-size:.95rem;color:var(--text-2)}
+.surf-table{border-collapse:collapse;font-family:var(--mono);font-size:.82rem;margin-top:.3rem}
+.surf-table th,.surf-table td{text-align:right;padding:.22rem .4rem;border-bottom:1px solid var(--rule);white-space:nowrap}
+.surf-table th{font-weight:500;color:var(--text-2)}
+.surf-table thead th{border-bottom-color:var(--axis)}
+.surf-table th.corner{font-family:var(--sans);text-align:left;font-weight:600}
+.surf-table td.here{font-weight:700;box-shadow:inset 0 0 0 2px var(--text)}
+
+/* Tooltip */
+.tip{position:fixed;z-index:10;pointer-events:none;max-width:26rem;padding:.35rem .6rem;background:var(--surface);
+  color:var(--text);border:1px solid var(--axis);font-family:var(--mono);font-size:.78rem;line-height:1.35}
+.tip[hidden]{display:none}
 
 /* Footer */
 .foot{margin-top:2.4rem}
-.caveats{margin:0;padding:0;list-style:none;color:var(--ink2);font-size:.86rem;display:grid;
+.caveats{margin:0;padding:0;list-style:none;color:var(--text-2);font-size:.86rem;display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem 3rem}
 .caveats li{padding-left:1.1em;position:relative}
-.caveats li::before{content:"";position:absolute;left:0;top:.55em;width:.4em;height:.4em;background:var(--ink3)}
-.caveats li.warn{color:var(--ink)}
-.keys{font-family:var(--mono);font-size:.68rem;color:var(--ink3);margin:1rem 0 0}
+.caveats li::before{content:"";position:absolute;left:0;top:.55em;width:.35em;height:.35em;background:var(--text-3)}
+.caveats li.warn{color:var(--text)}
+.caveats li.warn .tag{margin-right:.6em}
+.keys{font-size:.7rem;color:var(--text-2);margin:1rem 0 0}
 
 /* Screens: one per stop of the walkthrough */
 .screen+.screen{margin-top:0}
@@ -2537,7 +3322,7 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .foot{margin-top:0;padding:1.5rem 0 2rem}
 .present .secondary,.present .flag-detail,.present .fan-data,.present .fan .thesis,.present .keys,
 .present .why-unit span,.present .card-note,.present .card-say,.present .tickets .c-fmt,
-.present .f-range{display:none}
+.present .f-range,.present .fan-note{display:none}
 .present .asset{margin-top:.7rem}
 .present .tile-text .tile-value{font-size:1.25rem;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
   overflow:hidden}
@@ -2549,7 +3334,6 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .tickets th,.present .tickets td{padding-left:.6rem;padding-right:.6rem}
 .present .tickets .seg{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}
 .present .seg-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.present .risk-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .present .tickets tr.sep td{padding-top:.55rem;padding-bottom:.3rem}
 .present .fmt-inline{display:inline-block;flex:none}
 .present .flags{margin-top:.6rem}
@@ -2559,14 +3343,25 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .f-row{grid-template-columns:minmax(9em,15em) minmax(6em,1fr) 3.4rem;padding-top:.6rem}
 .present .f-quote{font-size:.9rem;margin-bottom:.7rem}
 .present .f-name{font-size:1.15rem}
+/* Up to 8 factors: scale the sheet up to fill the screen */
+.present .factors.fit{gap:.6rem 3.6rem;margin-top:1.4rem}
+.present .factors.fit .f-row{grid-template-columns:minmax(9em,13em) minmax(6em,1fr) 4.6rem;gap:1.3rem;padding-top:1.1rem}
+.present .factors.fit .f-name{font-size:1.5rem;font-weight:600}
+.present .factors.fit .f-track{height:1.7rem}
+.present .factors.fit .f-track::before,.present .factors.fit .f-fill{height:.9rem}
+.present .factors.fit .whisker{bottom:.18rem;height:3px}
+.present .factors.fit .whisker::before,.present .factors.fit .whisker::after{top:-.24rem;bottom:-.24rem;width:3px}
+.present .factors.fit .f-val b{font-size:1.75rem}
+.present .factors.fit .f-quote{font-size:1.08rem;line-height:1.35;margin:.35rem 0 .9rem;border-left-width:3px}
+.present .factors.fit .f-flag{font-size:.7rem}
 .present .drow{padding:.08rem 0}
 .present .why .thesis{display:none}
 .present .why-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:.4rem 2.5rem;
   margin-bottom:.7rem}
-.present .why-sum{margin:0}
+.present .why-sum{margin:0;column-gap:1.6rem}
 .present .why-unit,.present .check-fine,.present .check-unit{display:none}
 .present .drivers tr.flat td{padding-top:.12rem;padding-bottom:.12rem}
-.present .drivers tr.flat td.d-step{font-size:.95rem;font-weight:500;color:var(--ink2)}
+.present .drivers tr.flat td.d-step{font-size:.95rem;font-weight:500;color:var(--text-2)}
 .present .drivers tr.flat .num{font-size:1rem}
 .present .check{display:block;font-size:.7rem}
 .present .check .tag{margin-right:.9rem}
@@ -2587,7 +3382,7 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .prod{font-size:1.05rem}
 .present .tickets .c-prod{min-width:14em}
 .present .tickets .range{min-width:6rem}
-.present .launch-svg .tick{font-size:25px}
+.present .launch-svg .tick,.present .launch-svg .tick.close{font-size:25px}
 .present .launch-svg .lval{font-size:27px}
 .present .tickets .num.big{font-size:1.3rem}
 .present .tickets .num.rph{font-size:1.4rem}
@@ -2600,18 +3395,34 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .drivers td.d-step{font-size:1.05rem}
 .present .drivers .num{font-size:1.1rem}
 .present .drivers td.d-rate .num{font-size:1.15rem}
-.present .card{padding:.7rem 1rem .65rem}
+.present .card{padding:.6rem 0 .5rem}
+.present .surf-wrap{grid-template-columns:minmax(0,1fr) 21rem}
+.present .surf-svg{max-height:41rem}
+.present .heat-svg{max-height:40rem}
 
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:minmax(0,1fr) !important}
   .charts,.charts-3{grid-template-columns:minmax(0,1fr)}
   .factors{grid-template-columns:minmax(0,1fr)}
   .caveats{grid-template-columns:minmax(0,1fr)}
+  .surf-wrap{grid-template-columns:minmax(0,1fr)}
 }
 @media print{
   html,html.present{font-size:11px}
+  html[data-theme]{
+    color-scheme:light;
+    --surface:#ffffff; --surface-2:#f6f6f6; --surface-3:#e9e9e9;
+    --text:#191919; --text-2:#666666; --text-3:#949494;
+    --grid:#ededed; --axis:#c9c9c9; --rule:#e4e4e4; --rule-strong:#191919;
+    --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
+    --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
+    --warn:#c98a00; --crit:#dc3c3d; --mesh:rgba(255,255,255,.72);
+    --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
+    --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
+  }
   .present .screen{min-height:0}
-  .keys{display:none}
+  .keys,.surf-bar,.tip{display:none}
+  .surf-view[hidden]{display:block;margin-top:1rem}
 }
 """
 
@@ -2620,9 +3431,12 @@ JS = r"""
   var root=document.documentElement,scale=1;
   document.addEventListener('keydown',function(e){
     if(e.metaKey||e.ctrlKey||e.altKey)return;
+    var t=e.target;
+    if(t&&t.tagName&&/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))return;
     if(e.key==='+'||e.key==='=')scale=Math.min(1.8,scale+0.05);
     else if(e.key==='-'||e.key==='_')scale=Math.max(0.6,scale-0.05);
     else if(e.key==='0')scale=1;
+    else if(e.key==='t'){root.setAttribute('data-theme',root.getAttribute('data-theme')==='dark'?'light':'dark');return;}
     else{jump(e.key);return;}
     root.style.setProperty('--scale',String(scale));
   });
@@ -2644,6 +3458,29 @@ JS = r"""
   Array.prototype.forEach.call(document.querySelectorAll('.drivers tr.wf-step,.drivers tr.wf-total'),function(row){
     row.addEventListener('click',function(){row.classList.toggle('open');});
   });
+
+  /* One tooltip for the page: marks carry data-tip; the charts place it themselves. */
+  var tip=document.querySelector('.tip');
+  function showTip(text,x,y){
+    if(!tip)return;
+    tip.textContent=text;
+    tip.hidden=false;
+    var w=tip.offsetWidth||240,h=tip.offsetHeight||30,vw=window.innerWidth||1920,vh=window.innerHeight||1080;
+    var left=x+16,top=y+18;
+    if(left+w>vw-8)left=x-16-w;
+    if(top+h>vh-8)top=y-18-h;
+    tip.style.left=Math.max(4,left)+'px';
+    tip.style.top=Math.max(4,top)+'px';
+  }
+  function hideTip(){if(tip)tip.hidden=true;}
+  function within(el,sel){return !!(el&&el.closest&&el.closest(sel));}
+  document.addEventListener('pointermove',function(e){
+    var t=e.target,el=t&&t.closest?t.closest('[data-tip]'):null;
+    if(el)showTip(el.getAttribute('data-tip'),e.clientX,e.clientY);
+    else if(!within(t,'.fan-svg,.surf-svg'))hideTip();
+  });
+  document.addEventListener('pointerleave',hideTip);
+
   var postCards=document.querySelectorAll('.posts-card');
   Array.prototype.forEach.call(postCards,function(card){
     var svg=card.querySelector('.post-svg');
@@ -2688,21 +3525,29 @@ JS = r"""
     var keys=['p90','p50','p10'];
     var dots=svg.querySelectorAll('.dot');
     var out={day:card.querySelector('[data-role="day"]')};
-    keys.forEach(function(k){out[k]=card.querySelector('[data-role="'+k+'"]');});
+    ['p10','p25','p50','p75','p90'].forEach(function(k){out[k]=card.querySelector('[data-role="'+k+'"]');});
     var d0=d.day[0],d1=d.day[last];
     function sx(day){return d.x0+(day-d0)/(d1-d0)*(d.x1-d.x0);}
     function sy(v){return d.y0-(Math.min(v,d.ymax)/d.ymax)*(d.y0-d.y1);}
     function show(i,marks){
       cur=Math.max(0,Math.min(last,i));
-      out.day.textContent=String(d.day[cur]);
+      if(out.day)out.day.textContent=String(d.day[cur]);
+      ['p10','p25','p50','p75','p90'].forEach(function(k){
+        if(out[k]&&d[k])out[k].textContent=money(d[k][cur]);
+      });
       keys.forEach(function(k,j){
-        out[k].textContent=money(d[k][cur]);
+        if(!dots[j])return;
         dots[j].setAttribute('cx',sx(d.day[cur]));
         dots[j].setAttribute('cy',sy(d[k][cur]));
       });
       cross.setAttribute('x1',sx(d.day[cur]));
       cross.setAttribute('x2',sx(d.day[cur]));
       hover.setAttribute('visibility',marks?'visible':'hidden');
+      if(marks){
+        var box=svg.getBoundingClientRect(),w=d.w||960,h=d.h||470;
+        showTip('Day '+d.day[cur]+': P90 '+money(d.p90[cur])+', P50 '+money(d.p50[cur])+', P10 '+money(d.p10[cur]),
+          box.left+sx(d.day[cur])/w*box.width,box.top+sy(d.p50[cur])/h*box.height);
+      }else hideTip();
     }
     function nearest(evt){
       var box=svg.getBoundingClientRect();
@@ -2727,12 +3572,270 @@ JS = r"""
       else if(e.key==='Escape'){show(last,false);}
     });
   });
+
+  /* Price and reach surface: the same projection as the generator, redrawn on drag. */
+  Array.prototype.forEach.call(document.querySelectorAll('.surf'),function(box){
+    var svg=box.querySelector('.surf-svg');
+    if(!svg)return;
+    var d;
+    try{d=JSON.parse(svg.getAttribute('data-surface'));}catch(err){return;}
+    var nx=d.x.length,ny=d.y.length,yaw=d.yaw,pitch=d.pitch,verts=[],dragging=null,frame=0;
+    var read=box.querySelector('[data-role="surf-read"]'),rest=read?read.textContent:'';
+    var zt=[0,0.25,0.5,0.75,1];
+    function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+    function f1(v){return v.toFixed(1);}
+    function U(j){return 2*j/(nx-1)-1;}
+    function V(i){return 2*i/(ny-1)-1;}
+    function bin(p){return Math.max(0,Math.min(9,Math.floor(p*10)));}
+    function pct(p){
+      if(p>=0.995&&p<1)return '>99%';
+      if(p>0&&p<0.005)return '<1%';
+      return Math.round(p*100)+'%';
+    }
+    function projector(){
+      var a=yaw*Math.PI/180,e=pitch*Math.PI/180,ca=Math.cos(a),sa=Math.sin(a),ce=Math.cos(e),se=Math.sin(e);
+      return function(u,v,p){
+        var z=(p-0.5)*d.zh,x1=u*ca-v*sa,y1=u*sa+v*ca;
+        return [d.cx+d.s*x1,d.cy-d.s*(z*ce+y1*se),y1*ce-z*se];
+      };
+    }
+    function pt(q){return f1(q[0])+','+f1(q[1]);}
+    function line(a,b,c){return '<line class="'+c+'" x1="'+f1(a[0])+'" y1="'+f1(a[1])+'" x2="'+f1(b[0])+'" y2="'+f1(b[1])+'"/>';}
+    var blocks=[];
+    function text(x,y,anchor,c,body){
+      blocks.push(textBox(x,y,anchor,18,String(body)));
+      return '<text class="'+c+'" x="'+f1(x)+'" y="'+f1(y)+'" text-anchor="'+anchor+'">'+esc(body)+'</text>';
+    }
+    /* The pill: the same placement as the Python render, so the first draw matches it. */
+    var PFS=21,PLINE=26,PPX=14,PPY=9,PCHAR=0.62,PSTEP=10,PEDGE=6,PCLEAR=10,TCHAR=0.6;
+    function textBox(x,y,anchor,size,body){
+      var w=body.length*size*TCHAR,x0=anchor==='end'?x-w:(anchor==='middle'?x-w/2:x);
+      return [x0,y-size*0.8,x0+w,y+size*0.25];
+    }
+    function r6(v){return Math.round(v*1e6)/1e6;}
+    function hullOf(points){
+      var seen={},pts=[],k;
+      points.forEach(function(p){var q=[r6(p[0]),r6(p[1])],key=q[0]+','+q[1];if(!seen[key]){seen[key]=1;pts.push(q);}});
+      pts.sort(function(a,b){return (a[0]-b[0])||(a[1]-b[1]);});
+      if(pts.length<3)return pts;
+      function cross(o,a,b){return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);}
+      var lower=[],upper=[];
+      for(k=0;k<pts.length;k++){
+        while(lower.length>=2&&cross(lower[lower.length-2],lower[lower.length-1],pts[k])<=0)lower.pop();
+        lower.push(pts[k]);
+      }
+      for(k=pts.length-1;k>=0;k--){
+        while(upper.length>=2&&cross(upper[upper.length-2],upper[upper.length-1],pts[k])<=0)upper.pop();
+        upper.push(pts[k]);
+      }
+      return lower.slice(0,-1).concat(upper.slice(0,-1));
+    }
+    function hitsHull(b,hull){
+      var xs=hull.map(function(p){return p[0];}),ys=hull.map(function(p){return p[1];});
+      if(Math.max.apply(null,xs)<b[0]||Math.min.apply(null,xs)>b[2]||Math.max.apply(null,ys)<b[1]||Math.min.apply(null,ys)>b[3])return false;
+      var rect=[[b[0],b[1]],[b[2],b[1]],[b[2],b[3]],[b[0],b[3]]],n=hull.length,k;
+      for(k=0;k<n;k++){
+        var a=hull[k],c=hull[(k+1)%n],nx=c[1]-a[1],ny=a[0]-c[0];
+        var hp=hull.map(function(p){return nx*p[0]+ny*p[1];}),rp=rect.map(function(p){return nx*p[0]+ny*p[1];});
+        if(Math.max.apply(null,rp)<Math.min.apply(null,hp)||Math.min.apply(null,rp)>Math.max.apply(null,hp))return false;
+      }
+      return true;
+    }
+    function boxesHit(a,b){return !(a[2]<b[0]||a[0]>b[2]||a[3]<b[1]||a[1]>b[3]);}
+    function pillSize(lines){
+      var m=0;lines.forEach(function(t){m=Math.max(m,t.length);});
+      return [m*PFS*PCHAR+2*PPX,PFS+(lines.length-1)*PLINE+2*PPY+4];
+    }
+    function placePill(size,dot,hull){
+      var pw=size[0],ph=size[1],best=null,bestD=null,x,y;
+      for(y=PEDGE;y<=d.h-ph-PEDGE+1e-9;y+=PSTEP){
+        for(x=PEDGE;x<=d.w-pw-PEDGE+1e-9;x+=PSTEP){
+          var cx=Math.min(Math.max(dot[0],x),x+pw),cy=Math.min(Math.max(dot[1],y),y+ph);
+          var dist=(cx-dot[0])*(cx-dot[0])+(cy-dot[1])*(cy-dot[1]);
+          if(bestD===null||dist<bestD){
+            var g=[x-PCLEAR,y-PCLEAR,x+pw+PCLEAR,y+ph+PCLEAR],free=!hitsHull(g,hull);
+            for(var k=0;free&&k<blocks.length;k++)if(boxesHit(g,blocks[k]))free=false;
+            if(free){best=[x,y];bestD=dist;}
+          }
+        }
+      }
+      if(best===null){
+        var top=Math.min.apply(null,hull.map(function(p){return p[1];}));
+        best=[Math.min(Math.max(dot[0]-pw/2,PEDGE),d.w-pw-PEDGE),top-ph-PCLEAR];
+      }
+      return best;
+    }
+    function pillMarkup(lines,corner,size,dot,radius){
+      var x=corner[0],y=corner[1],pw=size[0],ph=size[1];
+      var nx=Math.min(Math.max(dot[0],x),x+pw),ny=Math.min(Math.max(dot[1],y),y+ph);
+      var dx=dot[0]-nx,dy=dot[1]-ny,dist=Math.sqrt(dx*dx+dy*dy)||1;
+      var ex=dot[0]-dx/dist*(radius+3),ey=dot[1]-dy/dist*(radius+3);
+      var seg='x1="'+f1(nx)+'" y1="'+f1(ny)+'" x2="'+f1(ex)+'" y2="'+f1(ey)+'"';
+      var out=['<g class="s-pill-g">','<line class="s-lead-halo" '+seg+'/><line class="s-lead" '+seg+'/>',
+        '<rect class="s-pill" x="'+f1(x)+'" y="'+f1(y)+'" width="'+f1(pw)+'" height="'+f1(ph)+'" rx="6"/>'];
+      lines.forEach(function(body,k){
+        out.push('<text class="'+(k===0?'s-pill-t':'s-pill-s')+'" x="'+f1(x+PPX)+'" y="'+f1(y+PPY+PFS*0.8+k*PLINE)+'">'+esc(body)+'</text>');
+      });
+      out.push('</g>');
+      return out.join('');
+    }
+    function build(){
+      var proj=projector(),out=[],i,j,k;
+      blocks=[];
+      var corners=[[-1,-1],[1,-1],[1,1],[-1,1]];
+      function pick(fn,sign){
+        var best=corners[0],bv=fn(corners[0]);
+        for(k=1;k<4;k++){var v=fn(corners[k]);if(sign*v<sign*bv){best=corners[k];bv=v;}}
+        return best;
+      }
+      var near=pick(function(c){return proj(c[0],c[1],0)[2];},1);
+      var far=pick(function(c){return proj(c[0],c[1],0)[2];},-1);
+      var centre=proj(0,0,0);
+      out.push('<polygon class="s-floor" points="'+corners.map(function(c){return pt(proj(c[0],c[1],0));}).join(' ')+'"/>');
+      d.xt.forEach(function(t){out.push(line(proj(U(t[0]),-1,0),proj(U(t[0]),1,0),'s-grid'));});
+      d.yt.forEach(function(t){out.push(line(proj(-1,V(t[0]),0),proj(1,V(t[0]),0),'s-grid'));});
+      var fu=far[0],fv=far[1];
+      for(k=1;k<zt.length;k++){
+        out.push(line(proj(-1,fv,zt[k]),proj(1,fv,zt[k]),'s-grid'));
+        out.push(line(proj(fu,-1,zt[k]),proj(fu,1,zt[k]),'s-grid'));
+      }
+      out.push(line(proj(fu,fv,0),proj(fu,fv,1),'s-grid'));
+      var faces=[];
+      verts=[];
+      for(i=0;i<ny;i++)for(j=0;j<nx;j++){var q=proj(U(j),V(i),d.p[i][j]);verts.push([q[0],q[1],i,j]);}
+      for(i=0;i<ny-1;i++)for(j=0;j<nx-1;j++){
+        var ps=[d.p[i][j],d.p[i][j+1],d.p[i+1][j+1],d.p[i+1][j]];
+        var qs=[proj(U(j),V(i),ps[0]),proj(U(j+1),V(i),ps[1]),proj(U(j+1),V(i+1),ps[2]),proj(U(j),V(i+1),ps[3])];
+        faces.push({d:(qs[0][2]+qs[1][2]+qs[2][2]+qs[3][2])/4,i:i,j:j,qs:qs,avg:(ps[0]+ps[1]+ps[2]+ps[3])/4});
+      }
+      faces.sort(function(a,b){return (b.d-a.d)||(a.i-b.i)||(a.j-b.j);});
+      faces.forEach(function(f){out.push('<polygon class="s-face q'+bin(f.avg)+'" points="'+f.qs.map(pt).join(' ')+'"/>');});
+      var left=pick(function(c){return proj(c[0],c[1],0)[0];},1),zc=proj(left[0],left[1],0);
+      function edgeTicks(ticks,fixed,title,alongU){
+        var a=alongU?proj(-1,fixed,0):proj(fixed,-1,0),b=alongU?proj(1,fixed,0):proj(fixed,1,0);
+        var mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2,dx=mx-centre[0],dy=my-centre[1],n=Math.sqrt(dx*dx+dy*dy)||1;
+        dx/=n;dy/=n;
+        var anchor=dx<-0.35?'end':(dx>0.35?'start':'middle');
+        ticks.forEach(function(t){
+          var q=alongU?proj(U(t[0]),fixed,0):proj(fixed,V(t[0]),0);
+          if(Math.sqrt((q[0]-zc[0])*(q[0]-zc[0])+(q[1]-zc[1])*(q[1]-zc[1]))<34)return;
+          out.push(line(q,[q[0]+dx*9,q[1]+dy*9],'s-axis'));
+          out.push(text(q[0]+dx*26,q[1]+dy*26+6,anchor,'s-tick',t[1]));
+        });
+        out.push(text(mx+dx*68,my+dy*68+6,anchor,'s-title',title));
+      }
+      edgeTicks(d.xt,near[1],d.xl,true);
+      edgeTicks(d.yt,near[0],d.yl,false);
+      var bottom=proj(left[0],left[1],0),top=proj(left[0],left[1],1);
+      out.push(line(bottom,top,'s-axis'));
+      zt.forEach(function(p){
+        var q=proj(left[0],left[1],p);
+        out.push(line(q,[q[0]-9,q[1]],'s-axis'));
+        out.push(text(q[0]-15,q[1]+6,'end','s-tick',Math.round(100*p)+'%'));
+      });
+      out.push(text(top[0],top[1]-22,'middle','s-title','P(first sale)'));
+      if(d.cur){
+        var u=U(d.cur.fx),v=V(d.cur.fy),h=proj(u,v,d.cur.p),h0=proj(u,v,0);
+        out.push(line(h0,h,'s-drop'));
+        var box=[];
+        corners.forEach(function(c){box.push(proj(c[0],c[1],0));box.push(proj(c[0],c[1],1));});
+        var hull=hullOf(box),size=pillSize(d.cur.lines);
+        out.push(pillMarkup(d.cur.lines,placePill(size,h,hull),size,h,8));
+        out.push('<circle class="s-here" cx="'+f1(h[0])+'" cy="'+f1(h[1])+'" r="8"/>');
+      }
+      out.push('<g class="s-hover" visibility="hidden"><circle class="s-ring" cx="0" cy="0" r="11"/></g>');
+      return out.join('');
+    }
+    function draw(){frame=0;svg.innerHTML=build();}
+    function later(){
+      if(frame)return;
+      frame=1;
+      (window.requestAnimationFrame||function(f){return setTimeout(f,16);})(draw);
+    }
+    function local(e){
+      var b=svg.getBoundingClientRect();
+      return [(e.clientX-b.left)/b.width*d.w,(e.clientY-b.top)/b.height*d.h,b];
+    }
+    function readout(i,j){
+      return 'Price '+d.xs[j]+', reach '+d.ys[i]+': P(first sale) '+pct(d.p[i][j]);
+    }
+    function hover(e){
+      var p=local(e),best=null,gap=Infinity;
+      for(var k=0;k<verts.length;k++){
+        var dx=verts[k][0]-p[0],dy=verts[k][1]-p[1],g=dx*dx+dy*dy;
+        if(g<gap){gap=g;best=verts[k];}
+      }
+      var g2=svg.querySelector('.s-hover'),ring=svg.querySelector('.s-ring');
+      if(!best||gap>48*48){
+        if(g2)g2.setAttribute('visibility','hidden');
+        if(read)read.textContent=rest;
+        hideTip();
+        return;
+      }
+      if(ring){ring.setAttribute('cx',f1(best[0]));ring.setAttribute('cy',f1(best[1]));}
+      if(g2)g2.setAttribute('visibility','visible');
+      var text=readout(best[2],best[3]);
+      if(read)read.textContent=text;
+      showTip(text,p[2].left+best[0]/d.w*p[2].width,p[2].top+best[1]/d.h*p[2].height);
+    }
+    function clampPitch(v){return Math.max(d.pmin,Math.min(d.pmax,v));}
+    svg.addEventListener('pointerdown',function(e){
+      dragging={x:e.clientX,y:e.clientY,yaw:yaw,pitch:pitch};
+      svg.classList.add('dragging');
+      if(svg.setPointerCapture&&e.pointerId!==undefined){try{svg.setPointerCapture(e.pointerId);}catch(err){}}
+      hideTip();
+    });
+    svg.addEventListener('pointermove',function(e){
+      if(dragging){
+        yaw=dragging.yaw+(e.clientX-dragging.x)*0.4;
+        pitch=clampPitch(dragging.pitch+(e.clientY-dragging.y)*0.3);
+        later();
+      }else hover(e);
+    });
+    function stop(){dragging=null;svg.classList.remove('dragging');}
+    svg.addEventListener('pointerup',stop);
+    svg.addEventListener('pointercancel',stop);
+    svg.addEventListener('pointerleave',function(){
+      if(dragging)return;
+      var g2=svg.querySelector('.s-hover');
+      if(g2)g2.setAttribute('visibility','hidden');
+      if(read)read.textContent=rest;
+      hideTip();
+    });
+    svg.addEventListener('keydown',function(e){
+      if(e.key==='ArrowLeft')yaw-=10;
+      else if(e.key==='ArrowRight')yaw+=10;
+      else if(e.key==='ArrowUp')pitch=clampPitch(pitch+5);
+      else if(e.key==='ArrowDown')pitch=clampPitch(pitch-5);
+      else return;
+      e.preventDefault();
+      draw();
+    });
+    var reset=box.querySelector('.surf-reset');
+    if(reset)reset.addEventListener('click',function(){yaw=d.yaw;pitch=d.pitch;draw();});
+    var buttons=box.querySelectorAll('.surf-bar [data-view]'),views=box.querySelectorAll('.surf-view');
+    Array.prototype.forEach.call(buttons,function(button){
+      button.addEventListener('click',function(){
+        var want=button.getAttribute('data-view');
+        Array.prototype.forEach.call(buttons,function(b){b.setAttribute('aria-pressed',String(b===button));});
+        Array.prototype.forEach.call(views,function(v){v.hidden=v.getAttribute('data-view')!==want;});
+        if(reset)reset.hidden=want!=='3d';
+        hideTip();
+      });
+    });
+    draw();
+  });
 })();
 """
 
 
-def render_page(report, profile=None, charts=2, free_y=False, title=None, present=False, rows=None):
-    """Return the full HTML document as a string."""
+THEMES = ("dark", "light")
+
+
+def render_page(report, profile=None, charts=2, free_y=False, title=None, present=False, rows=None, theme=None):
+    """Return the full HTML document as a string. theme is dark or light (default: dark when presenting)."""
+    if theme not in THEMES:
+        theme = "dark" if present else "light"
     check_report(report)
     profile = profile if isinstance(profile, dict) else None
     factors = find_factors(report, profile)
@@ -2742,24 +3845,25 @@ def render_page(report, profile=None, charts=2, free_y=False, title=None, presen
     creator = report.get("creator") or dig(profile or {}, "creator") or {}
     page_title = title or ("Tear sheet: %s" % (creator.get("handle") or creator.get("name") or "creator"))
     # One "screen" per stop of the walkthrough: tear sheet (identity and audience, then the
-    # factor sheet), tickets, why this product, fan charts.
+    # factor sheet), tickets, why this product, the price and reach surface, fan charts.
     screens = [
         render_header(report, profile, niche) + render_asset(report, profile, present),
         render_factors(factors),
         render_table(report, charted_names, profile, rows),
-        render_drivers(report),
+        render_drivers(report, profile),
+        render_surface(report),
         render_charts(report, charted, free_y) if charts > 0 else "",
     ]
     screens = [part for part in screens if part]
     body = "".join(
         '<div class="screen" id="s%d">%s</div>' % (number, part) for number, part in enumerate(screens, 1)
-    ) + render_footer(report, profile, len(screens))
+    ) + render_footer(report, profile, len(screens)) + '<div class="tip" role="status" hidden></div>'
     return (
         "<!DOCTYPE html>\n"
-        '<html lang="en"%s>\n<head>\n<meta charset="utf-8">\n'
+        '<html lang="en"%s data-theme="%s">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         "<title>%s</title>\n<style>%s</style>\n</head>\n<body>\n%s\n<script>%s</script>\n</body>\n</html>\n"
-    ) % (' class="present"' if present else "", esc(page_title), CSS, body, JS)
+    ) % (' class="present"' if present else "", theme, esc(page_title), CSS, body, JS)
 
 
 def build_parser():
@@ -2784,6 +3888,8 @@ def build_parser():
     parser.add_argument("--charts", type=int, default=2, help="number of fan charts (default 2)")
     parser.add_argument("--free-y", action="store_true", help="give each fan chart its own dollar scale")
     parser.add_argument("--title", default=None, help="browser tab title")
+    parser.add_argument("--theme", choices=THEMES, default=None,
+                        help="colour theme (default: dark with --present, light otherwise); press t to switch")
     return parser
 
 
@@ -2803,7 +3909,7 @@ def main(argv=None):
         if profile is not None and not isinstance(profile, dict):
             raise InputError("the profile JSON must be an object at the top level")
         page = render_page(report, profile, charts=args.charts, free_y=args.free_y, title=args.title,
-                           present=args.present, rows=args.top)
+                           present=args.present, rows=args.top, theme=args.theme)
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
