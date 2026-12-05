@@ -1,0 +1,80 @@
+# Model engine
+
+Picks the first digital product a person should sell, to which audience segment, at what price, with expected first-30-day revenue and its uncertainty. The person is the asset, candidate products are trades, and the output is one trade ticket per product.
+
+Standalone Python 3.9+ package. The only runtime dependency is numpy.
+
+## Setup
+
+From the repo root:
+
+```
+python3 -m venv .venv
+.venv/bin/pip install -r model/requirements.txt
+```
+
+## Run it
+
+```
+.venv/bin/python -m model run model/examples/tiny_account.json --seed 42
+.venv/bin/python -m model run model/examples/tiny_account.json --seed 42 --json
+.venv/bin/python -m model run profile.json --out tickets.json
+.venv/bin/python -m model calibrate
+.venv/bin/python -m pytest model/tests
+```
+
+`run` prints a plain-text summary. With `--json` it prints only the JSON document (which also contains the summary), so an app in any language can shell out and parse stdout. Exit code 2 means the profile is invalid; the problems are listed on stderr.
+
+Useful flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-viewers`, `--elasticity`.
+
+## Use it as a library
+
+```python
+from model import ModelConfig, load_profile, parse_profile, run_model
+
+report = run_model(load_profile("model/examples/tiny_account.json"), seed=42)
+best = report["tickets"][0]
+print(best["name"], best["revenue"]["median"], best["revenue"]["p10"], best["revenue"]["p90"])
+print(report["summary"])
+
+# From a dict already in memory, with an ablation (no price effect):
+report = run_model(parse_profile(profile_dict), ModelConfig(price_elasticity=0.0), seed=42)
+```
+
+Input and output fields are documented in [schema.md](schema.md).
+
+## How the model works
+
+Revenue over the first 30 days is reach x conversion x price.
+
+1. **Reach** is lognormal with mean = average views per post x planned promotions (6) x overlap discount (0.6). Its spread comes from how much the person's own post views vary.
+2. **Conversion prior** comes from Stan's State of the Creator Economy 2026: the tier's average monthly revenue divided by the $67 average sale gives sales per month, and dividing by an assumed typical monthly reach for the tier gives purchases per viewer. It is then adjusted for price (higher price converts less) and for the interview fit score.
+3. **Shrinkage**: the prior is worth 2,000 pseudo-viewers. If the person has sold before, the weight on their own data is n / (n + 2000).
+4. **Monte Carlo**: 10,000 draws per product of reach, conversion and Poisson sales. Meetings are capped at hours per week x 4.
+5. **Portfolio**: products aimed at the same segment share reach draws, so their revenues are correlated. Pairs are ranked by a Sharpe-like ratio and get a half-Kelly style time split. This part is a heuristic.
+6. **Fan chart**: cumulative revenue by day at the 10th, 50th and 90th percentile, with sales front-loaded.
+7. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
+
+```python
+from model import ThompsonSampler, conversion_posterior, DEFAULT_CONFIG
+
+posterior = conversion_posterior(followers=312, price=51, fit_score=0.8, past_sales=None, config=DEFAULT_CONFIG)
+sampler = ThompsonSampler.from_launch_posterior(
+    posterior, launch_price=51, arms=[{"name": "$39", "price": 39}, {"name": "$51", "price": 51}]
+)
+arm = sampler.pick()                                # which price to show next
+sampler.update(arm, views=400, clicks=12, purchases=2)
+state = sampler.to_dict()                           # store it, restore with ThompsonSampler.from_dict
+```
+
+## What is data and what is assumed
+
+Every number lives in [priors.py](priors.py). Stan's figures are marked STAN DATA. Everything we chose ourselves is marked ASSUMPTION and can be overridden per run through `ModelConfig`.
+
+Stan's figures are platform means. They are right-skewed and selection-biased, so most creators earn less than the mean.
+
+## Calibration
+
+`python -m model calibrate` simulates synthetic creators in each follower tier and compares their mean monthly revenue with Stan's four tier figures (tolerance: within 10%). The typical-reach assumptions were tuned to make this table match, so it checks that the wiring is consistent. It does not show that the ranges are right for any one person; only real launches can do that.
+
+`python -m model calibrate --suggest` prints re-tuned reach values to paste into `priors.py` after changing an assumption.

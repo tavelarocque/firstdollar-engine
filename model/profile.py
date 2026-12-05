@@ -1,0 +1,357 @@
+"""Profile loading and validation.
+
+A profile is the JSON document produced by the onboarding interview and the
+audience upload. See model/schema.md for the field reference. Only a few fields
+drive the model; the rest are carried through untouched so the app can display
+them next to the trade tickets.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+from . import priors
+
+PRODUCT_TYPES = tuple(priors.STAN_AVG_PER_SALE.keys())
+
+
+class ProfileError(ValueError):
+    """Raised when a profile cannot be used by the model.
+
+    ``problems`` lists every issue found, so the caller can show them all at
+    once instead of fixing one field per run.
+    """
+
+    def __init__(self, problems: List[str]):
+        self.problems = list(problems)
+        super().__init__("Invalid profile:\n" + "\n".join("  - " + p for p in self.problems))
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One aggregate audience segment and its share of the audience (0 to 1)."""
+
+    name: str
+    share: Optional[float] = None
+    description: str = ""
+
+
+@dataclass(frozen=True)
+class Audience:
+    """Platform aggregates for the creator's own audience."""
+
+    platform: str
+    followers: float
+    avg_views_per_post: float
+    std_views_per_post: Optional[float] = None
+    posts_last_90_days: Optional[float] = None
+    engagement_rate: Optional[float] = None
+    segments: List[Segment] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Constraints:
+    """What the creator can give: time, calls, and what they hope to earn."""
+
+    hours_per_week: float
+    calls: bool
+    income_target: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class PastSales:
+    """The creator's own sales history: ``count`` sales from ``viewers`` views."""
+
+    count: float
+    viewers: float
+    avg_price: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class CandidateProduct:
+    """One candidate product (a "trade") proposed by the interview."""
+
+    name: str
+    type: str
+    target_segment: str
+    thesis: str
+    fit_score: float
+    price: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Profile:
+    """A validated profile. ``raw`` keeps the full original document."""
+
+    audience: Audience
+    constraints: Constraints
+    candidates: List[CandidateProduct]
+    past_sales: Optional[PastSales] = None
+    creator: Dict[str, Any] = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    def segment_share(self, segment_name: str) -> Optional[float]:
+        """Share of the audience in the named segment, if the profile has it."""
+        key = normalise_segment(segment_name)
+        for seg in self.audience.segments:
+            if normalise_segment(seg.name) == key:
+                return seg.share
+        return None
+
+
+def normalise_segment(name: str) -> str:
+    """Canonical key for a segment name: lower case, single spaces."""
+    return " ".join(str(name).lower().split())
+
+
+def normalise_product_type(value: Any) -> Optional[str]:
+    """Map a free-text product type onto one of the six Stan types, or None."""
+    if not isinstance(value, str):
+        return None
+    key = " ".join(value.lower().replace("-", " ").split())
+    if key in PRODUCT_TYPES:
+        return key
+    return priors.PRODUCT_TYPE_ALIASES.get(key)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+
+
+def _number(
+    obj: Dict[str, Any],
+    key: str,
+    path: str,
+    problems: List[str],
+    required: bool = True,
+    minimum: Optional[float] = None,
+    maximum: Optional[float] = None,
+    exclusive_minimum: bool = False,
+) -> Optional[float]:
+    """Read a numeric field, recording a problem if it is missing or invalid."""
+    value = obj.get(key)
+    label = path + "." + key
+    if value is None:
+        if required:
+            problems.append(label + " is missing or null: fill it in")
+        return None
+    if not _is_number(value):
+        problems.append(label + " must be a number, got " + repr(value))
+        return None
+    value = float(value)
+    if minimum is not None:
+        if exclusive_minimum and value <= minimum:
+            problems.append("%s must be greater than %g, got %g" % (label, minimum, value))
+            return None
+        if value < minimum:
+            problems.append("%s must be at least %g, got %g" % (label, minimum, value))
+            return None
+    if maximum is not None and value > maximum:
+        problems.append("%s must be at most %g, got %g" % (label, maximum, value))
+        return None
+    return value
+
+
+def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Optional[Audience]:
+    if not isinstance(data, dict):
+        problems.append("audience is missing: it must be an object")
+        return None
+    followers = _number(data, "followers", "audience", problems, minimum=0)
+    avg_views = _number(
+        data, "avg_views_per_post", "audience", problems, minimum=0, exclusive_minimum=True
+    )
+    std_views = _number(data, "std_views_per_post", "audience", problems, required=False, minimum=0)
+    posts = _number(data, "posts_last_90_days", "audience", problems, required=False, minimum=0)
+    engagement = _number(
+        data, "engagement_rate", "audience", problems, required=False, minimum=0, maximum=1
+    )
+    if std_views is None and "audience.std_views_per_post" not in " ".join(problems):
+        warnings.append(
+            "audience.std_views_per_post is not set: using the fallback reach spread"
+        )
+
+    segments: List[Segment] = []
+    raw_segments = data.get("segments") or []
+    if not isinstance(raw_segments, list):
+        problems.append("audience.segments must be a list")
+        raw_segments = []
+    for i, seg in enumerate(raw_segments):
+        path = "audience.segments[%d]" % i
+        if not isinstance(seg, dict) or not isinstance(seg.get("name"), str) or not seg["name"].strip():
+            problems.append(path + " needs a name")
+            continue
+        share = _number(seg, "share", path, problems, required=False, minimum=0, maximum=1)
+        segments.append(
+            Segment(name=seg["name"].strip(), share=share, description=str(seg.get("description") or ""))
+        )
+    shares = [s.share for s in segments if s.share is not None]
+    if shares and sum(shares) > 1.05:
+        warnings.append(
+            "audience.segments shares add up to %.2f: segments overlap or are mis-entered"
+            % sum(shares)
+        )
+
+    if followers is None or avg_views is None:
+        return None
+    return Audience(
+        platform=str(data.get("platform") or "unknown"),
+        followers=followers,
+        avg_views_per_post=avg_views,
+        std_views_per_post=std_views,
+        posts_last_90_days=posts,
+        engagement_rate=engagement,
+        segments=segments,
+    )
+
+
+def _parse_constraints(data: Any, problems: List[str]) -> Optional[Constraints]:
+    if not isinstance(data, dict):
+        problems.append("constraints is missing: it must be an object")
+        return None
+    hours = _number(data, "hours_per_week", "constraints", problems, minimum=0)
+    calls = data.get("calls")
+    if not isinstance(calls, bool):
+        problems.append("constraints.calls must be true or false")
+        calls = None
+    target = _number(data, "income_target", "constraints", problems, required=False, minimum=0)
+    if hours is None or calls is None:
+        return None
+    return Constraints(hours_per_week=hours, calls=calls, income_target=target)
+
+
+def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        problems.append("past_sales must be an object or null")
+        return None
+    if data.get("count") is None and data.get("viewers") is None:
+        return None
+    count = _number(data, "count", "past_sales", problems, minimum=0)
+    viewers = _number(data, "viewers", "past_sales", problems, minimum=0)
+    avg_price = _number(
+        data, "avg_price", "past_sales", problems, required=False, minimum=0, exclusive_minimum=True
+    )
+    if count is None or viewers is None:
+        return None
+    if count > viewers:
+        problems.append(
+            "past_sales.count (%g) cannot exceed past_sales.viewers (%g)" % (count, viewers)
+        )
+        return None
+    if viewers == 0:
+        return None
+    return PastSales(count=count, viewers=viewers, avg_price=avg_price)
+
+
+def _parse_candidates(
+    data: Any, audience: Optional[Audience], problems: List[str], warnings: List[str]
+) -> List[CandidateProduct]:
+    if not isinstance(data, list) or not data:
+        problems.append("candidate_products must be a non-empty list")
+        return []
+    known_segments = {normalise_segment(s.name) for s in audience.segments} if audience else set()
+    seen_names = set()
+    candidates: List[CandidateProduct] = []
+    for i, item in enumerate(data):
+        path = "candidate_products[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        count_before = len(problems)
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            problems.append(path + ".name is missing")
+            name = None
+        elif name.strip().lower() in seen_names:
+            problems.append(path + ".name duplicates another product: " + name.strip())
+        else:
+            seen_names.add(name.strip().lower())
+        ptype = normalise_product_type(item.get("type"))
+        if ptype is None:
+            problems.append(
+                "%s.type must be one of %s, got %r"
+                % (path, ", ".join(PRODUCT_TYPES), item.get("type"))
+            )
+        fit = _number(item, "fit_score", path, problems, minimum=0, maximum=1)
+        price = _number(
+            item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True
+        )
+        segment = item.get("target_segment")
+        if not isinstance(segment, str) or not segment.strip():
+            segment = "all"
+            warnings.append(path + ".target_segment is not set: treated as the whole audience")
+        elif known_segments and normalise_segment(segment) not in known_segments:
+            warnings.append(
+                "%s.target_segment %r is not listed in audience.segments" % (path, segment)
+            )
+        if len(problems) > count_before:
+            continue
+        candidates.append(
+            CandidateProduct(
+                name=name.strip(),
+                type=ptype,
+                target_segment=segment.strip(),
+                thesis=str(item.get("thesis") or ""),
+                fit_score=fit,
+                price=price,
+            )
+        )
+    return candidates
+
+
+def _soft_checks(data: Dict[str, Any], warnings: List[str]) -> None:
+    """Checks on fields the model does not use. They only produce warnings."""
+    for i, skill in enumerate(data.get("skills") or []):
+        if not isinstance(skill, dict):
+            continue
+        level = skill.get("proficiency")
+        if level is not None and (not _is_number(level) or not 1 <= level <= 5):
+            warnings.append("skills[%d].proficiency should be 1 to 5, got %r" % (i, level))
+        if not skill.get("evidence_quote"):
+            warnings.append("skills[%d] has no evidence_quote" % i)
+
+
+def parse_profile(data: Dict[str, Any]) -> Profile:
+    """Validate a profile dict and return a Profile.
+
+    Raises ProfileError listing every problem if the model cannot run on it.
+    """
+    if not isinstance(data, dict):
+        raise ProfileError(["the profile must be a JSON object"])
+    problems: List[str] = []
+    warnings: List[str] = []
+    audience = _parse_audience(data.get("audience"), problems, warnings)
+    constraints = _parse_constraints(data.get("constraints"), problems)
+    past_sales = _parse_past_sales(data.get("past_sales"), problems)
+    candidates = _parse_candidates(data.get("candidate_products"), audience, problems, warnings)
+    _soft_checks(data, warnings)
+    if problems or audience is None or constraints is None:
+        raise ProfileError(problems or ["the profile is incomplete"])
+    creator = data.get("creator") if isinstance(data.get("creator"), dict) else {}
+    return Profile(
+        audience=audience,
+        constraints=constraints,
+        candidates=candidates,
+        past_sales=past_sales,
+        creator=dict(creator),
+        warnings=warnings,
+        raw=data,
+    )
+
+
+def load_profile(path: Union[str, Path]) -> Profile:
+    """Read and validate a profile JSON file."""
+    path = Path(path)
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        raise ProfileError(["profile file not found: %s" % path])
+    except json.JSONDecodeError as exc:
+        raise ProfileError(["%s is not valid JSON: %s" % (path, exc)])
+    return parse_profile(data)

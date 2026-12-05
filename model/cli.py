@@ -1,0 +1,100 @@
+"""Command line interface.
+
+    python -m model run PROFILE.json [--seed N] [--json] [--out tickets.json]
+    python -m model calibrate [--suggest]
+
+``run`` prints the plain-text summary by default. With ``--json`` it prints only
+the JSON document (which also contains the summary), so another program can
+shell out and parse stdout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import replace
+from typing import List, Optional
+
+from .calibration import calibrate, format_calibration_table, suggest_typical_reach
+from .priors import DEFAULT_CONFIG, ModelConfig
+from .profile import ProfileError, load_profile
+from .report import run_model
+
+
+def _config_from_args(args: argparse.Namespace) -> ModelConfig:
+    """Apply command line overrides to the default config."""
+    overrides = {}
+    for arg_name, field_name in (
+        ("draws", "n_draws"),
+        ("promotions", "planned_promotions"),
+        ("overlap", "overlap_discount"),
+        ("pseudo_viewers", "shrinkage_pseudo_viewers"),
+        ("elasticity", "price_elasticity"),
+    ):
+        value = getattr(args, arg_name, None)
+        if value is not None:
+            overrides[field_name] = value
+    return replace(DEFAULT_CONFIG, **overrides)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Argument parser for ``python -m model``."""
+    parser = argparse.ArgumentParser(
+        prog="python -m model",
+        description="Pick the first product a creator should sell, with revenue ranges.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="simulate the candidate products in a profile")
+    run.add_argument("profile", help="path to a profile JSON file (see model/schema.md)")
+    run.add_argument("--seed", type=int, default=None, help="fixed seed for reproducible output")
+    run.add_argument("--json", action="store_true", help="print the JSON document instead of the summary")
+    run.add_argument("--out", default=None, help="also write the JSON document to this file")
+    run.add_argument("--draws", type=int, default=None, help="Monte Carlo draws per product")
+    run.add_argument("--promotions", type=float, default=None, help="planned promotion posts")
+    run.add_argument("--overlap", type=float, default=None, help="overlap discount, 0 to 1")
+    run.add_argument("--pseudo-viewers", type=float, default=None, help="prior strength m")
+    run.add_argument("--elasticity", type=float, default=None, help="price elasticity")
+
+    cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")
+    cal.add_argument("--seed", type=int, default=0)
+    cal.add_argument("--n", type=int, default=None, help="synthetic creators per tier")
+    cal.add_argument(
+        "--suggest",
+        action="store_true",
+        help="also print tuned TIER_TYPICAL_MONTHLY_REACH values to paste into priors.py",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Entry point. Returns a process exit code."""
+    args = build_parser().parse_args(argv)
+
+    if args.command == "run":
+        try:
+            profile = load_profile(args.profile)
+        except ProfileError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        report = run_model(profile, _config_from_args(args), seed=args.seed)
+        document = json.dumps(report, indent=2)
+        if args.out:
+            with open(args.out, "w", encoding="utf-8") as handle:
+                handle.write(document + "\n")
+        print(document if args.json else report["summary"])
+        return 0
+
+    if args.command == "calibrate":
+        rows = calibrate(DEFAULT_CONFIG, n_per_tier=args.n, seed=args.seed)
+        print(format_calibration_table(rows))
+        if args.suggest:
+            tuned = suggest_typical_reach(DEFAULT_CONFIG, seed=args.seed)
+            print("")
+            print("Suggested TIER_TYPICAL_MONTHLY_REACH (paste into model/priors.py):")
+            for tier, value in tuned.items():
+                print('    "%s": %.0f,' % (tier, value))
+        return 0 if all(row.within_tolerance for row in rows) else 1
+
+    return 2

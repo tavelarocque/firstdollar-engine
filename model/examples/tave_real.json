@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "_instructions": "Placeholder profile. Every null and every TODO must be replaced with real values from the interview and from your own platform analytics. The model refuses to run until the required nulls are filled, and lists what is missing.",
+  "creator": {
+    "handle": "TODO: your handle",
+    "name": "Tave La Rocque"
+  },
+  "experiences": [
+    {
+      "role": "TODO: role",
+      "field": "TODO: field",
+      "years": null,
+      "evidence_quote": "TODO: verbatim quote from the interview"
+    }
+  ],
+  "skills": [
+    {
+      "name": "TODO: skill",
+      "proficiency": null,
+      "evidence_quote": "TODO: verbatim quote from the interview"
+    }
+  ],
+  "story": {
+    "challenges": ["TODO: challenge overcome"],
+    "transformation": {
+      "from": "TODO: before",
+      "to": "TODO: after"
+    },
+    "evidence_quotes": ["TODO: verbatim quote from the interview"]
+  },
+  "interests": ["TODO: interest"],
+  "constraints": {
+    "hours_per_week": null,
+    "calls": null,
+    "income_target": null
+  },
+  "audience": {
+    "platform": "instagram",
+    "followers": null,
+    "avg_views_per_post": null,
+    "std_views_per_post": null,
+    "posts_last_90_days": null,
+    "engagement_rate": null,
+    "segments": [
+      {"name": "TODO: segment A", "share": null, "description": "TODO"},
+      {"name": "TODO: segment B", "share": null, "description": "TODO"}
+    ],
+    "job_titles": [{"label": "TODO", "share": null}],
+    "industries": [{"label": "TODO", "share": null}],
+    "seniority": [{"label": "TODO", "share": null}],
+    "locations": [{"label": "TODO", "share": null}],
+    "age_bands": [{"label": "TODO", "share": null}]
+  },
+  "past_sales": {
+    "count": null,
+    "viewers": null,
+    "avg_price": null
+  },
+  "candidate_products": [
+    {
+      "name": "TODO: product 1",
+      "type": "download",
+      "target_segment": "TODO: segment A",
+      "thesis": "TODO: why this person, why this buyer",
+      "fit_score": null
+    },
+    {
+      "name": "TODO: product 2",
+      "type": "meeting",
+      "target_segment": "TODO: segment A",
+      "thesis": "TODO: why this person, why this buyer",
+      "fit_score": null
+    },
+    {
+      "name": "TODO: product 3",
+      "type": "course",
+      "target_segment": "TODO: segment B",
+      "thesis": "TODO: why this person, why this buyer",
+      "fit_score": null
+    }
+  ]
+}
