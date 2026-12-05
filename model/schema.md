@@ -27,6 +27,7 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | `constraints` | object | **required** | See below. |
 | `audience` | object | **required** | See below. |
 | `past_sales` | object or null | optional | See below. |
+| `launch_results` | list or null | optional | What launched products did, for the keep-or-pivot verdict. See below. |
 | `candidate_products` | list | **required** | At least one. See below. |
 | `fictional`, `note` | boolean, string | display | Mark an invented persona. `note` is a one-line label to show wherever the profile is shown. |
 | `interview` | object | optional | The interview answers, one string per question (for example `life_story`, `work`, `skills`). Used to check that every factor quote is verbatim. |
@@ -185,6 +186,20 @@ Leave as `null` (or all fields null) if the creator has never sold anything. `{"
 | `viewers` | number | required if present | Views that produced those sales. Weight on own data = viewers / (viewers + m), where m = 5 / prior conversion rate (the prior is worth 5 pseudo-sales). |
 | `avg_price` | number | optional | Average price of those sales. If given, past sales are rescaled to each candidate's price with the model's price elasticity. |
 
+## launch_results[]
+
+Optional. One entry per launched product, after the launch. With it the output gains an `after_launch` block (keep, pivot or too early); without it `after_launch` is null and nothing else in the run changes.
+
+| Field | Type | Status | Used for |
+|---|---|---|---|
+| `product` | string | **required** | The launched product: must match a `candidate_products[].name` exactly. One entry per product. |
+| `days` | whole number, 1 to 30 | **required** | Days since the launch that the figures cover. |
+| `views` | number, more than 0 | **required** | Promo impressions: views of the posts promoting the product. |
+| `sales` | whole number, 0 to `views` | **required** | Sales from those views. If sales from direct messages to contacts cannot be separated, include them; the rate then reads slightly high. |
+| `price` | number, more than 0 | optional | The price actually charged; defaults to the candidate's price. |
+
+An unknown product, a repeated product, `sales` above `views`, or `days` outside 1 to 30 is a validation problem (a 400 from the API).
+
 ## candidate_products[]
 
 | Field | Type | Status | Notes |
@@ -237,6 +252,7 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. `audience.views_source` is `profile`, `posts` or `none` (no audience). |
 | `reach_source`, `reach_note` | Where reach came from: `posts` (lognormal fit to the creator's own organic posts), `profile` (average views per post), `tier` (typical reach for the follower count) or `none` (0 followers and no views: exactly 0 promo impressions). The note is one sentence for display. |
 | `surface` | Decision surface for the #1 ticket, or null with `--no-surface` (or when #1 is infeasible). Changes no ranking. `product`; `x` (`label` "Price ($)", `values`: 12 prices log-spaced from 0.25x to 4x the product's price, clamped to $5 to $500); `y` (`label` "Promo impressions (x expected)", or "Warm contacts (x current)" for a creator with no audience, `values`: 12 multipliers log-spaced from 0.25 to 4); `p_sale` and `expected` (12 x 12 grids: rows are y, columns are x, so `p_sale[i][j]` is at `y.values[i]`, `x.values[j]`); `current` (`x` the price, `y` 1.0, `p_sale`, `expected`, `expected_se`); `draws_per_point` (2,000), `axis` (`promo_impressions` or `warm_contacts`), `note`. Each price is one run on the #1 ticket's own seed and stream with everything else held fixed; the reach points reuse its draws. |
+| `after_launch` | The keep-or-pivot verdict, or null without `launch_results`. Always the last key. `launched[]`: per launched product, `product`; `observed` (`days`, `views`, `sales`, `price`, `rate` = sales / views, `expected_sales` = predicted rate x views); `predicted_rate` (the conversion the ticket used); `posterior` (`mean`, `interval` [low, high], `interval_level` 0.8), Beta(alpha + sales, beta + views - sales) from the ticket's own Beta posterior; `weight_on_observed` = views / (views + alpha + beta); `p_rate_at_least_predicted`. `continue` and each of `alternatives[]`: `product`, `price`, `p_first_sale_next_30`, `ev`, `expected_sales`, `build_hours`, `feasible`, `fits_remaining_hours`, `evidence_views`, `evidence_sales` (the launch evidence that option was updated with). `remaining_hours` (the 30-day hours budget minus the launched products' creation hours, floored at 0); `verdict` (`too_early` when `weight_on_observed` is below `min_weight` 0.25, else `keep` when continuing ranks first among the options that fit by the main ranking rule, else `pivot`); `switch_to` (the product to pivot to, else null); `reason` (one line with the numbers); `creator_share` (rho, 0.45: the share of a launch's evidence that updates the other products, as rho x sales on rho x views x p_launched / p_other); `min_weight`; `assumptions` (three notes). The next 30 days are re-simulated on their own random stream with the same draw count: continuing needs no new build hours; another product must fit its build into `remaining_hours` (which also caps calls); direct outreach is scaled by how far the evidence moved each product's conversion. |
 | `key_assumption` | How the top product's chance of a first sale moves with the outreach purchase rate, or null without an outreach channel: `parameter`, `band` (which rate applies, by price), `base` and `range` (that rate and its range), `product`, `warm_share_of_expected_sales`, `flagged` (true when direct outreach carries at least half of the top product's expected sales; the note is then also in `model_warnings` and the summary), `p_sale` and `expected_revenue` (each at `low`, `base`, `high`), `p_sale_swing_points`, `note`. |
 | `conversion_basis`, `conversion_note` | `prior_only` when there is no sales history, with a note that says conversion is prior-only until the first launch. Otherwise `prior_and_own_sales`. |
 | `signals` | Read from the creator's own platform data, see below. |

@@ -42,6 +42,7 @@ STAGES = [
     "Budget and hours",
     "Simulation and ranking",
     "Decision surface",
+    "After launch",
 ]
 
 # Section header in priors.py -> stage.
@@ -61,6 +62,7 @@ SECTION_STAGE = {
     "CALIBRATION POPULATION": "Conversion",
     "LAUNCH TIMELINE AND SANITY BAND": "Simulation and ranking",
     "DECISION SURFACE": "Decision surface",
+    "AFTER LAUNCH": "After launch",
 }
 
 # Name prefixes that belong to a different stage than their section.
@@ -260,6 +262,12 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "SURFACE_DRAWS": ("", "Monte Carlo draws per price point of the grid."),
     "SURFACE_SPAN": ("", "Span of both axes around the current price and reach (0.25x to 4x)."),
     "SURFACE_PRICE_CLAMP": ("", "Lowest and highest price on the grid."),
+    # After launch
+    "AFTER_LAUNCH_CREATOR_SHARE": ("Janosov, Battiston and Sinatra, Success and luck in creative careers ([link](https://arxiv.org/abs/1909.07956)): luck explains 0.507 to 0.555 of the variance in log success, creator share about 0.45 to 0.49; Sinatra et al. 2016, Science (about 0.18, lower bound); Butticè, Colombo and Wright, Serial Crowdfunding (repeat creators 45.8% vs 28.8%)", "Share of one product's launch evidence attributed to the creator (rho), which updates the other candidates in the keep-or-pivot verdict; with one observation it equals the creator's share of variance. Not in the stability check."),
+    "AFTER_LAUNCH_CREATOR_SHARE_RANGE": ("As above", "Documented range of rho (0.20 to 0.55); not drawn in the stability check."),
+    "AFTER_LAUNCH_MIN_WEIGHT": ("", "Weight on the launch data below which the verdict is too_early."),
+    "AFTER_LAUNCH_INTERVAL": ("", "Level of the interval reported for the updated conversion rate."),
+    "AFTER_LAUNCH_POSTERIOR_DRAWS": ("", "Draws for that interval and for the chance the rate is at least the predicted rate."),
 }
 
 

@@ -46,6 +46,12 @@ Both screens can render from the `/run` response the platform already has; neith
 
 **After the launch.** Once the creator has sold, add `past_sales` to the profile and run it again: `count` (sales made), `viewers` (the views that produced them) and `avg_price` (optional, the average price paid). The engine then weights the creator's own conversion against its prior, `conversion_basis` turns to `prior_and_own_sales`, and the ranking and chances update from real results.
 
+## After launch: keep or pivot
+
+After a launch, add `launch_results` to the profile and call `/run` again. Each entry is one launched product: `product` (its exact name from `candidate_products`), `days` since launch (1 to 30), `views` (promo impressions), `sales`, and optionally the `price` charged. An unknown product name or more sales than views is a `400 invalid_profile` like any other profile problem. Examples: [marcus_after_launch_good.json](../model/examples/marcus_after_launch_good.json) and [marcus_after_launch_flop.json](../model/examples/marcus_after_launch_flop.json).
+
+The response then carries an `after_launch` block; without `launch_results` it is null and the rest of the response is unchanged. Show `after_launch.verdict` (`keep`, `pivot` or `too_early`) with `after_launch.reason`, a one-line explanation with the numbers. On a pivot, `switch_to` names the product to build next. `launched[]` has the evidence for each launched product: what was observed against what was expected, the updated conversion rate with an 80% interval, how much the launch data counts (`weight_on_observed`), and the chance the product converts at least as well as predicted. `continue` and `alternatives[]` give each option's chance of a first sale and expected revenue over the next 30 days, its build hours, and whether it fits `remaining_hours` (the creator's 30-day hours minus the launched product's build). Only products that fit can be recommended. With too little data the verdict is `too_early` and the reason says roughly how many more views to collect.
+
 ## Errors
 
 Every error is JSON with `error` and `message`:

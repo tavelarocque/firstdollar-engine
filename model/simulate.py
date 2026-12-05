@@ -43,7 +43,7 @@ from .conversion import (
 from .experience import ProductExperience, experience_adjusted, product_experience
 from .hours import creation_hours, hours_per_sale
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
-from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
+from .profile import Audience, CandidateProduct, Constraints, PastSales, Profile, normalise_segment
 from .signals import purchasing_power_factor, resolve_reach
 from .warm import outreach_expected_sales, warm_conversion_factor
 
@@ -221,6 +221,8 @@ def simulate_product(
     seed: Optional[int] = None,
     run: str = SELECTION_RUN,
     outreach_scale: float = 1.0,
+    evidence: Optional[Tuple[float, float]] = None,
+    creator_extra_viewers: float = 0.0,
 ) -> ProductSimulation:
     """Run the Monte Carlo for one candidate product.
 
@@ -230,6 +232,12 @@ def simulate_product(
     ``outreach_scale`` multiplies the direct outreach sales for this product
     (see ``outreach_scales``). 1.0, the flat rate, when the product is
     simulated on its own.
+
+    ``evidence`` (views, sales) and ``creator_extra_viewers`` are used only
+    after a launch (after_launch.py): the views and sales update this
+    product's conversion on top of any past sales, and the extra viewers
+    narrow the creator-level spread as past sales do. Left at their defaults
+    the run is unchanged.
     """
     seed = resolve_seed(seed)
     n = int(config.n_draws)
@@ -275,11 +283,15 @@ def simulate_product(
     feasible = capacity is None or capacity > 0
 
     weights = day_weights(config)
-    sigma_h, creator_w = creator_sigma(profile.audience.followers, profile.past_sales, config)
+    spread_sales = profile.past_sales
+    if creator_extra_viewers > 0:
+        before = 0.0 if spread_sales is None else float(spread_sales.viewers)
+        spread_sales = PastSales(count=0.0, viewers=before + float(creator_extra_viewers))
+    sigma_h, creator_w = creator_sigma(profile.audience.followers, spread_sales, config)
     creator_z = stream(seed, run, "creator").standard_normal(n)
     creator_h = creator_multiplier(creator_z, sigma_h)
     # The warm channel: the same creator draw z, a smaller spread.
-    sigma_warm = creator_sigma_warm(profile.audience.followers, profile.past_sales, config)
+    sigma_warm = creator_sigma_warm(profile.audience.followers, spread_sales, config)
     creator_h_warm = creator_multiplier(creator_z, sigma_warm)
     if feasible:
         key = product.name.lower()
@@ -301,7 +313,10 @@ def simulate_product(
             posterior.purchasing_power_factor,
             posterior.warm_network_factor,
         )
-        alpha, beta = beta_parameters(prior_draws, posterior.own_viewers, posterior.own_sales, config)
+        own_viewers, own_sales = posterior.own_viewers, posterior.own_sales
+        if evidence is not None:
+            own_viewers, own_sales = own_viewers + float(evidence[0]), own_sales + float(evidence[1])
+        alpha, beta = beta_parameters(prior_draws, own_viewers, own_sales, config)
         beta = np.broadcast_to(np.asarray(beta, dtype=float), (n,))
         gamma_a = stream(seed, run, "conversion-a", key).standard_gamma(alpha, size=n)
         gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(beta)

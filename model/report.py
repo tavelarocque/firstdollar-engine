@@ -13,6 +13,7 @@ from .conversion import creator_sigma, creator_sigma_warm, fit_factor, revenue_a
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
+from .after_launch import after_launch
 from .profile import Profile, is_all_segments, unset_segment_warning
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
@@ -1239,4 +1240,13 @@ def run_model(
     report["surface"] = surface
     if include_calibration:
         report["calibration"] = calibration_summary(config)
+    # Last key, so a run without launch results is the same document plus "after_launch": null.
+    report["after_launch"] = after_launch(profile, sims, config, seed)
+    if report["after_launch"] is not None:
+        block = report["after_launch"]
+        report["summary"] += "\n\nAFTER LAUNCH: %s%s\n  %s" % (
+            block["verdict"].upper().replace("_", " "),
+            " (switch to %s)" % block["switch_to"] if block["switch_to"] else "",
+            block["reason"],
+        )
     return report

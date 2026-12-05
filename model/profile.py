@@ -122,6 +122,17 @@ class Constraints:
 
 
 @dataclass(frozen=True)
+class LaunchResult:
+    """What one product did after launch: ``sales`` from ``views`` promo impressions over ``days``."""
+
+    product: str
+    days: int
+    views: float
+    sales: float
+    price: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class PastSales:
     """The creator's own sales history: ``count`` sales from ``viewers`` views."""
 
@@ -273,6 +284,7 @@ class Profile:
     experience: List[ExperienceEntry] = field(default_factory=list)
     as_of_year: Optional[float] = None
     warm_network: Optional[WarmNetwork] = None
+    launch_results: Optional[List[LaunchResult]] = None
 
     @property
     def missing_fields(self) -> List[str]:
@@ -747,6 +759,56 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
     return PastSales(count=count, viewers=viewers, avg_price=avg_price)
 
 
+def _parse_launch_results(
+    data: Any, candidates: List[CandidateProduct], problems: List[str]
+) -> Optional[List[LaunchResult]]:
+    """The optional launch_results list: one entry per launched candidate."""
+    if data is None:
+        return None
+    if not isinstance(data, list):
+        problems.append("launch_results must be a list or null")
+        return None
+    if not data:
+        return None
+    names = [c.name for c in candidates]
+    results: List[LaunchResult] = []
+    seen = set()
+    for i, item in enumerate(data):
+        path = "launch_results[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        count_before = len(problems)
+        product = item.get("product")
+        if not isinstance(product, str) or not product.strip():
+            problems.append(path + ".product is missing: give the name of one of candidate_products")
+            product = None
+        elif product.strip() not in names:
+            problems.append(
+                "%s.product %r is not one of candidate_products (%s)" % (path, product, ", ".join(names))
+            )
+        elif product.strip() in seen:
+            problems.append("%s.product %r appears twice: give one entry per product" % (path, product))
+        else:
+            seen.add(product.strip())
+        days = _number(item, "days", path, problems, minimum=1, maximum=30)
+        if days is not None and days != int(days):
+            problems.append("%s.days must be a whole number of days, got %g" % (path, days))
+        views = _number(item, "views", path, problems, minimum=0, exclusive_minimum=True)
+        sales = _number(item, "sales", path, problems, minimum=0)
+        if sales is not None and sales != int(sales):
+            problems.append("%s.sales must be a whole number, got %g" % (path, sales))
+        if views is not None and sales is not None and sales > views:
+            problems.append("%s.sales (%g) cannot exceed %s.views (%g)" % (path, sales, path, views))
+        price = _number(item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True)
+        if len(problems) > count_before or product is None:
+            continue
+        results.append(
+            LaunchResult(product=product.strip(), days=int(days), views=float(views), sales=float(sales), price=price)
+        )
+    return results or None
+
+
 def unset_segment_warning(index: int) -> str:
     """The profile warning for a candidate with no target_segment (the report drops it for infeasible ones)."""
     return "candidate_products[%d].target_segment is not set: segment share treated as neutral" % index
@@ -917,6 +979,7 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
     candidates = _parse_candidates(
         data.get("candidate_products"), audience, problems, warnings, experience
     )
+    launch_results = _parse_launch_results(data.get("launch_results"), candidates, problems)
     as_of_year = None
     if data.get("as_of") is not None:
         when = parse_date(data["as_of"]) if isinstance(data["as_of"], str) else None
@@ -950,6 +1013,7 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
         experience=experience,
         as_of_year=as_of_year,
         warm_network=warm_network,
+        launch_results=launch_results,
     )
 
 

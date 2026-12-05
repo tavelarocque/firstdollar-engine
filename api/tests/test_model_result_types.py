@@ -9,7 +9,8 @@ in NESTED against its TypeScript type, key by key:
 - a null in the response only arrives where the field is typed `| null`.
 
 Marcus covers the full output; zero_audience covers the warm-only case, where
-the sanity rate is null; tiny_account covers a profile without a warm network.
+the sanity rate is null; tiny_account covers a profile without a warm network;
+marcus_after_launch_flop covers the after_launch block.
 Standard library only.
 
     .venv/bin/python -m pytest api/tests/test_model_result_types.py
@@ -26,7 +27,7 @@ from api import server as api_server
 
 REPO = Path(__file__).resolve().parents[2]
 TYPES = REPO / "api" / "model_result.ts"
-EXAMPLES = ("marcus_banker_bb.json", "zero_audience.json", "tiny_account.json")
+EXAMPLES = ("marcus_banker_bb.json", "zero_audience.json", "tiny_account.json", "marcus_after_launch_flop.json")
 
 # Where each checked type sits in the response. "[]" means every item of a
 # list. A block that is null in a run is skipped there; whether it may be
@@ -54,6 +55,12 @@ NESTED = {
     "warm_network": "WarmNetwork",
     "warm_network.outreach_rates": "OutreachRates",
     "key_assumption": "KeyAssumption",
+    "after_launch": "AfterLaunch",
+    "after_launch.launched[]": "AfterLaunchLaunched",
+    "after_launch.launched[].observed": "AfterLaunchObserved",
+    "after_launch.launched[].posterior": "AfterLaunchPosterior",
+    "after_launch.continue": "AfterLaunchOption",
+    "after_launch.alternatives[]": "AfterLaunchOption",
     "surface": "Surface",
     "surface.x": "SurfaceAxis",
     "surface.y": "SurfaceAxis",

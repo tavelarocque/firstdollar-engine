@@ -149,6 +149,8 @@ export type ModelResult = {
   key_assumption: KeyAssumption | null;
   /** P(first sale) and expected revenue for the #1 product over price x reach; null when switched off or #1 is infeasible. */
   surface: Surface | null;
+  /** Keep or pivot after a launch; null unless the profile has launch_results. Always the last key. */
+  after_launch: AfterLaunch | null;
   /** A few plain-language sentences summarising the result. */
   summary: string;
 };
@@ -977,6 +979,91 @@ export type SurfaceCurrent = {
   expected_se: number;
 };
 
+/** Keep or pivot after a launch (model/after_launch.py). */
+export type AfterLaunch = {
+  /** One entry per launched product. */
+  launched: AfterLaunchLaunched[];
+  /** Continuing the launched product (the best one, if several were launched) for the next 30 days. */
+  continue: AfterLaunchOption;
+  /** Every other candidate for the next 30 days: those that fit the remaining hours in rank order, then the rest. */
+  alternatives: AfterLaunchOption[];
+  /** The 30-day hours budget minus the launched products' creation hours, floored at 0. */
+  remaining_hours: number;
+  /** too_early (too little data), keep, or pivot. */
+  verdict: "too_early" | "keep" | "pivot";
+  /** The product to switch to on a pivot; null otherwise. */
+  switch_to: string | null;
+  /** One plain-English line with the numbers, for display. */
+  reason: string;
+  /** Share of a launch's evidence attributed to the creator (rho). */
+  creator_share: number;
+  /** Weight on the observed data below which the verdict is too_early. */
+  min_weight: number;
+  /** Notes on the pooling share, the hours budget and direct outreach. */
+  assumptions: string[];
+};
+
+export type AfterLaunchLaunched = {
+  /** The launched product. */
+  product: string;
+  /** What was observed. */
+  observed: AfterLaunchObserved;
+  /** The conversion per promo impression the ticket used. */
+  predicted_rate: number;
+  /** The updated conversion. */
+  posterior: AfterLaunchPosterior;
+  /** views / (views + prior size): how much the launch data counts. */
+  weight_on_observed: number;
+  /** Chance the true rate is at least the predicted rate. */
+  p_rate_at_least_predicted: number;
+};
+
+export type AfterLaunchObserved = {
+  /** Days the figures cover. */
+  days: number;
+  /** Promo impressions. */
+  views: number;
+  /** Sales. */
+  sales: number;
+  /** Price charged. */
+  price: number;
+  /** sales / views. */
+  rate: number;
+  /** The predicted rate times views. */
+  expected_sales: number;
+};
+
+export type AfterLaunchPosterior = {
+  /** Posterior mean conversion. */
+  mean: number;
+  /** Central interval [low, high]. */
+  interval: number[];
+  /** Level of that interval (0.8). */
+  interval_level: number;
+};
+
+export type AfterLaunchOption = {
+  /** Product name. */
+  product: string;
+  /** Price. */
+  price: number;
+  /** Chance of at least one sale in the next 30 days. */
+  p_first_sale_next_30: number;
+  /** Expected revenue in the next 30 days. */
+  ev: number;
+  /** Expected sales in the next 30 days. */
+  expected_sales: number;
+  /** New creator hours to build it (0 when continuing). */
+  build_hours: number;
+  /** False when it cannot sell at all (for example calls when calls are off). */
+  feasible: boolean;
+  /** Feasible and its build fits remaining_hours. */
+  fits_remaining_hours: boolean;
+  /** Launch evidence this option was updated with: views (in its own rate's units) and sales. */
+  evidence_views: number;
+  evidence_sales: number;
+};
+
 export type KeyAssumption = {
   /** Parameter tested, in words: "outreach purchase rate". */
   parameter: string;
@@ -1151,6 +1238,8 @@ export type ModelProfile = {
   audience: ModelProfileAudience;
   /** Sales history; null or omitted when the creator has never sold. */
   past_sales?: { count: number; viewers: number; avg_price?: number | null } | null;
+  /** After a launch: what each launched product did. Adds the after_launch block to the result. */
+  launch_results?: ModelProfileLaunchResult[] | null;
   /** Required: at least one product. */
   candidate_products: ModelProfileProduct[];
   /** Display only: marks an invented persona. */
@@ -1274,6 +1363,20 @@ export type ModelProfileWarmNetwork = {
 
 /** Fit as a number, an object with mean and sd, or a list of samples. */
 export type FitScore = number | { mean: number; sd?: number; source?: string } | number[];
+
+/** One launched product's results (model/schema.md, launch_results[]). */
+export type ModelProfileLaunchResult = {
+  /** Must match a candidate_products[].name exactly; one entry per product. */
+  product: string;
+  /** Days since launch the figures cover, 1 to 30. */
+  days: number;
+  /** Promo impressions (views of the promotion posts), more than 0. */
+  views: number;
+  /** Whole number of sales, 0 to views. */
+  sales: number;
+  /** Price charged; defaults to the candidate's price. */
+  price?: number | null;
+};
 
 export type ModelProfileProduct = {
   /** Required, unique. */

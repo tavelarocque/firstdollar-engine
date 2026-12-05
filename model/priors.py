@@ -633,6 +633,38 @@ STABILITY_GRID_POINTS: int = 21
 STABILITY_DRAWS: int = 2_000
 
 # ---------------------------------------------------------------------------
+# AFTER LAUNCH (keep or pivot; only when the profile has launch_results)
+# ---------------------------------------------------------------------------
+# A launched product's observed views and sales update its own conversion
+# (Beta prior at the ticket's predicted rate, worth PRIOR_PSEUDO_SALES), and
+# a share of that evidence updates the creator-level conversion of the other
+# candidates (partial pooling). None of these is in the rank stability check.
+
+# SOURCED: share of one product's launch evidence attributed to the creator
+# rather than the product (rho), 0.45, documented range 0.20 to 0.55. With one
+# observation, the weight a flop puts on the creator equals the creator's
+# share of the variance in success, so rho is that share.
+# - Janosov, Battiston and Sinatra, "Success and luck in creative careers"
+#   (https://arxiv.org/abs/1909.07956): per-work luck explains 0.507 to 0.555
+#   of the variance in log success across books, music, film and science, so
+#   the creator share is about 0.45 to 0.49.
+# - Sinatra et al. 2016, Science, "Quantifying the evolution of individual
+#   scientific impact": creator share about 0.18 where the individual item
+#   dominates; the lower bound of the range.
+# - Butticè, Colombo and Wright, "Serial Crowdfunding, Social Capital, and
+#   Project Success": repeat creators succeed more (45.8% vs 28.8%), mostly
+#   through their backer community, and the effect fades after about 1.5
+#   years.
+AFTER_LAUNCH_CREATOR_SHARE: float = 0.45
+AFTER_LAUNCH_CREATOR_SHARE_RANGE: Tuple[float, float] = (0.20, 0.55)
+# SETTING: below this weight on the observed data the verdict is "too_early".
+AFTER_LAUNCH_MIN_WEIGHT: float = 0.25
+# SETTING: the central interval reported for the updated conversion rate.
+AFTER_LAUNCH_INTERVAL: float = 0.80
+# SETTING: posterior draws for that interval and for P(rate >= predicted).
+AFTER_LAUNCH_POSTERIOR_DRAWS: int = 100_000
+
+# ---------------------------------------------------------------------------
 # DECISION SURFACE (reported for the #1 product, not used in the ranking)
 # ---------------------------------------------------------------------------
 # P(first sale) and expected revenue over a grid of price and reach for the
@@ -1152,6 +1184,10 @@ class ModelConfig:
     surface_draws: int = SURFACE_DRAWS
     surface_span: Tuple[float, float] = SURFACE_SPAN
     surface_price_clamp: Tuple[float, float] = SURFACE_PRICE_CLAMP
+    after_launch_creator_share: float = AFTER_LAUNCH_CREATOR_SHARE
+    after_launch_min_weight: float = AFTER_LAUNCH_MIN_WEIGHT
+    after_launch_interval: float = AFTER_LAUNCH_INTERVAL
+    after_launch_posterior_draws: int = AFTER_LAUNCH_POSTERIOR_DRAWS
     stability_runs: int = STABILITY_RUNS
     stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
     stability_experience_range: float = STABILITY_EXPERIENCE_RANGE

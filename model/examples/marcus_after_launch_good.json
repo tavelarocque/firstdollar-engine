@@ -1,0 +1,700 @@
+{
+  "schema_version": 2,
+  "fictional": true,
+  "note": "Fictional demo persona. Numbers are invented, anchored to Stan State of the Creator Economy 2026 tier data. Launch results are invented for the demo: 11 sales, close to the 11.3 the engine predicts for those impressions.",
+  "as_of": "2026-12-05",
+  "creator": {
+    "handle": null,
+    "name": "Marcus Reid",
+    "age": 31,
+    "location": "Toronto",
+    "occupation": "Investment banking associate, M&A",
+    "family": "Married, one daughter (age 2)",
+    "bio": "Amateur classic physique competitor. Trains at 5:30 AM before work."
+  },
+  "interview": {
+    "life_story": "Grew up in Brampton, first in my family to go to university. Got into banking through networking, not the target-school route. Started lifting at 16 and never stopped, even through analyst years.",
+    "work": "Associate at a bank in Toronto, M&A. 70 to 90 hour weeks during deals. Four years in.",
+    "skills": "I can program training that fits 4 hours a week. I meal prep for the whole family in 45 minutes. I know how to recruit into IB from a non-target school.",
+    "what_people_ask_me": "Two things. How do you train with these hours, and how did you get into banking.",
+    "challenges": "Time. I have a kid and a job that eats my evenings. Anything I build has to run without me.",
+    "platforms": "Instagram only. I post 3 times a week, early morning.",
+    "credibility": "Competed twice in classic physique, placed top 5 once. Four years in IB, closed six deals.",
+    "goal": "Make enough on the side to stop worrying about bonus season. I don't want to coach people one-on-one, I don't have the hours."
+  },
+  "experience": [
+    {
+      "title": "Investment Banking Analyst, M&A",
+      "topic": "investment banking",
+      "start_year": 2022,
+      "end_year": 2024,
+      "job_zone": 4,
+      "verification": "linked",
+      "outcomes": [
+        {
+          "text": "deals closed",
+          "count": 3
+        }
+      ],
+      "notes": "Profile linked."
+    },
+    {
+      "title": "Investment Banking Associate, M&A",
+      "topic": "investment banking",
+      "start_year": 2024,
+      "end_year": null,
+      "job_zone": 5,
+      "verification": "linked",
+      "outcomes": [
+        {
+          "text": "deals closed",
+          "count": 3
+        }
+      ],
+      "notes": "Profile linked. Current role."
+    },
+    {
+      "title": "Classic physique competitor",
+      "topic": "classic physique competition",
+      "start_year": 2023,
+      "end_year": null,
+      "job_zone": 3,
+      "verification": "verified",
+      "outcomes": [
+        {
+          "text": "competitions",
+          "count": 2
+        },
+        {
+          "text": "top-5 placings",
+          "count": 1
+        }
+      ],
+      "notes": "Verified against federation results."
+    },
+    {
+      "title": "Strength training",
+      "topic": "strength training",
+      "start_year": 2011,
+      "end_year": null,
+      "job_zone": 3,
+      "verification": "claimed",
+      "outcomes": [],
+      "notes": "15 years, self-reported."
+    }
+  ],
+  "warm_network": {
+    "known_personally_share": 0.18,
+    "reachable_contacts": 60,
+    "source": "interview",
+    "notes": "Colleagues and gym contacts."
+  },
+  "skills": [
+    {
+      "name": "Programming training for a 4 hour week",
+      "proficiency": null,
+      "evidence_quote": "I can program training that fits 4 hours a week."
+    },
+    {
+      "name": "Family meal prep in 45 minutes",
+      "proficiency": null,
+      "evidence_quote": "I meal prep for the whole family in 45 minutes."
+    },
+    {
+      "name": "Recruiting into investment banking from a non-target school",
+      "proficiency": null,
+      "evidence_quote": "I know how to recruit into IB from a non-target school."
+    }
+  ],
+  "story": {
+    "challenges": [
+      "Time: a young child and a job that takes the evenings"
+    ],
+    "transformation": {
+      "from": "First in his family to go to university, with no target-school route into banking",
+      "to": "M&A associate who has trained without a break since he was 16"
+    },
+    "evidence_quotes": [
+      "Grew up in Brampton, first in my family to go to university.",
+      "Got into banking through networking, not the target-school route.",
+      "Started lifting at 16 and never stopped, even through analyst years."
+    ]
+  },
+  "interests": [
+    "Strength training on long work weeks",
+    "Classic physique",
+    "Family meal prep",
+    "Breaking into investment banking from a non-target school"
+  ],
+  "existing_products": [],
+  "constraints": {
+    "hours_per_week": 4,
+    "calls": false,
+    "income_target": null
+  },
+  "audience": {
+    "platform": "instagram",
+    "followers": 14200,
+    "avg_views_per_post": null,
+    "std_views_per_post": null,
+    "posts_last_90_days": null,
+    "posts_window_days": 60,
+    "engagement_rate": null,
+    "email_list_size": 0,
+    "segments": [
+      {
+        "name": "Busy professionals who want to stay fit",
+        "share": 0.55,
+        "description": "People with long work weeks who still want to train and eat well"
+      },
+      {
+        "name": "Young men trying to break into finance",
+        "share": 0.3,
+        "description": "Students and early-career men who want an investment banking job"
+      },
+      {
+        "name": "Other",
+        "share": 0.15,
+        "description": "Everyone else"
+      }
+    ],
+    "age_bands": [
+      {
+        "label": "18-24",
+        "share": 0.38
+      },
+      {
+        "label": "25-34",
+        "share": 0.44
+      },
+      {
+        "label": "35-44",
+        "share": 0.13
+      },
+      {
+        "label": "45+",
+        "share": 0.05
+      }
+    ],
+    "gender": [
+      {
+        "label": "Men",
+        "share": 0.78
+      },
+      {
+        "label": "Women",
+        "share": 0.22
+      }
+    ],
+    "countries": [
+      {
+        "label": "United States",
+        "share": 0.34
+      },
+      {
+        "label": "Canada",
+        "share": 0.215
+      },
+      {
+        "label": "United Kingdom",
+        "share": 0.072
+      },
+      {
+        "label": "India",
+        "share": 0.051
+      },
+      {
+        "label": "Australia",
+        "share": 0.034
+      }
+    ],
+    "growth": [
+      {
+        "days": 30,
+        "net_followers": 640,
+        "gross_follows": 1100
+      },
+      {
+        "days": 90,
+        "net_followers": 2100,
+        "gross_follows": 3400
+      }
+    ],
+    "posts": [
+      {
+        "date": "2026-12-05",
+        "label": "6 AM lift before a 16-hour deal day",
+        "views": 11200,
+        "likes": 640,
+        "comments": 38,
+        "reposts": 12,
+        "shares": 95,
+        "sponsored": false,
+        "tags": [
+          "immature"
+        ]
+      },
+      {
+        "date": "2026-11-30",
+        "label": "what I eat on a 90-hour week",
+        "views": 42500,
+        "likes": 2900,
+        "comments": 160,
+        "reposts": 70,
+        "shares": 610,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-11-24",
+        "label": "my daughter's first gym visit",
+        "views": 8100,
+        "likes": 720,
+        "comments": 54,
+        "reposts": 6,
+        "shares": 40,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-11-19",
+        "label": "fixing banker posture",
+        "views": 6300,
+        "likes": 310,
+        "comments": 11,
+        "reposts": 8,
+        "shares": 72,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-11-14",
+        "label": "IB analyst vs associate hours",
+        "views": 18900,
+        "likes": 980,
+        "comments": 210,
+        "reposts": 22,
+        "shares": 240,
+        "sponsored": false,
+        "tags": [
+          "comment_spike",
+          "how_to_demand"
+        ],
+        "note": "Comment rate 1.1%. The comments are mostly \"how do I break in\"."
+      },
+      {
+        "date": "2026-11-08",
+        "label": "classic physique, 8 weeks out",
+        "views": 7400,
+        "likes": 520,
+        "comments": 29,
+        "reposts": 5,
+        "shares": 31,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-11-03",
+        "label": "45 minute Sunday meal prep",
+        "views": 13600,
+        "likes": 870,
+        "comments": 66,
+        "reposts": 18,
+        "shares": 330,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-10-28",
+        "label": "training in hotel gyms on the road",
+        "views": 9000,
+        "likes": 450,
+        "comments": 19,
+        "reposts": 9,
+        "shares": 110,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-10-23",
+        "label": "my 3-lift program for busy dads",
+        "views": 24800,
+        "likes": 1600,
+        "comments": 140,
+        "reposts": 40,
+        "shares": 520,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-10-18",
+        "label": "deal closed, PR hit",
+        "views": 5200,
+        "likes": 390,
+        "comments": 21,
+        "reposts": 3,
+        "shares": 14,
+        "sponsored": false,
+        "tags": []
+      },
+      {
+        "date": "2026-10-12",
+        "label": "protein brand partnership",
+        "views": 4100,
+        "likes": 150,
+        "comments": 9,
+        "reposts": 1,
+        "shares": 6,
+        "sponsored": true,
+        "tags": []
+      },
+      {
+        "date": "2026-10-07",
+        "label": "what I spend on food a month",
+        "views": 9800,
+        "likes": 560,
+        "comments": 88,
+        "reposts": 10,
+        "shares": 120,
+        "sponsored": false,
+        "tags": []
+      }
+    ]
+  },
+  "past_sales": {
+    "count": 0,
+    "viewers": 0,
+    "avg_price": null
+  },
+  "factors": {
+    "expertise_depth": {
+      "mean": 0.7,
+      "sd": 0.12,
+      "source": "judged",
+      "basis": "Three concrete skills, 15 years of training and 4 years in the job. Deep in two topics, not a recognised expert in either.",
+      "quotes": [
+        "I can program training that fits 4 hours a week.",
+        "I know how to recruit into IB from a non-target school.",
+        "Started lifting at 16 and never stopped, even through analyst years."
+      ],
+      "insufficient_evidence": false
+    },
+    "credibility": {
+      "mean": 0.65,
+      "sd": 0.15,
+      "source": "judged",
+      "basis": "Claims come with countable outcomes (2 competitions, 1 top-5 placing, 6 deals). None is verified by a third party yet.",
+      "quotes": [
+        "Competed twice in classic physique, placed top 5 once.",
+        "Four years in IB, closed six deals."
+      ],
+      "insufficient_evidence": false
+    },
+    "transformation_strength": {
+      "mean": 0.65,
+      "sd": 0.15,
+      "source": "judged",
+      "basis": "A clear before and after on the career side, with a measurable result (the job). The fitness story is consistency, not a turnaround.",
+      "quotes": [
+        "Grew up in Brampton, first in my family to go to university.",
+        "Got into banking through networking, not the target-school route."
+      ],
+      "insufficient_evidence": false
+    },
+    "reach": {
+      "mean": 0.52,
+      "sd": 0.05,
+      "source": "computed",
+      "basis": "Computed from the analytics: followers 14,200 and median organic views 9,400 (10 mature organic posts; the Dec 5 post is 0 days old and tagged immature), each placed on a log scale from 100 to 1,000,000 and averaged. One platform only.",
+      "quotes": [
+        "Instagram only. I post 3 times a week, early morning."
+      ],
+      "insufficient_evidence": false
+    },
+    "audience_purchasing_power": {
+      "mean": 0.65,
+      "sd": 0.15,
+      "source": "judged_and_computed",
+      "basis": "Country mix is 66% US, Canada, UK and Australia, but 38% of the audience is 18 to 24 and part of it is still trying to get hired. No job title or seniority mix in the data.",
+      "quotes": [
+        "Two things. How do you train with these hours, and how did you get into banking."
+      ],
+      "insufficient_evidence": true
+    },
+    "niche_specificity": {
+      "mean": 0.55,
+      "sd": 0.15,
+      "source": "judged",
+      "basis": "A banker who lifts is a specific voice, but the audience splits into two buyer groups with different needs (55% busy professionals, 30% finance hopefuls).",
+      "quotes": [
+        "Two things. How do you train with these hours, and how did you get into banking."
+      ],
+      "insufficient_evidence": false
+    },
+    "demand_pull": {
+      "mean": 0.7,
+      "sd": 0.12,
+      "source": "judged_and_computed",
+      "basis": "Two repeated questions, and the posts agree: the IB hours post drew a 1.1% comment rate, mostly \"how do I break in\", and the training and food posts are the most shared.",
+      "quotes": [
+        "Two things. How do you train with these hours, and how did you get into banking."
+      ],
+      "insufficient_evidence": false
+    },
+    "teaching_ability_and_capacity": {
+      "mean": 0.4,
+      "sd": 0.15,
+      "source": "judged",
+      "basis": "How-to posts are his most shared (2.1% and 2.4% shares per view), which is teaching evidence. Capacity is the limit: 4 hours a week and no calls.",
+      "quotes": [
+        "I meal prep for the whole family in 45 minutes.",
+        "Time. I have a kid and a job that eats my evenings. Anything I build has to run without me.",
+        "I don't want to coach people one-on-one, I don't have the hours."
+      ],
+      "insufficient_evidence": false
+    }
+  },
+  "candidate_products": [
+    {
+      "name": "The 4-Hour Banker Program",
+      "type": "download",
+      "download_kind": "guide",
+      "price": 39,
+      "target_segment": "Busy professionals who want to stay fit",
+      "thesis": "A training plan for 60+ hour weeks, from someone who trains through deal weeks himself.",
+      "fit_score": {
+        "mean": 0.85,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Strength training",
+          "level": "same",
+          "reason": "The product is a training plan and he has trained for 15 years."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "adjacent",
+          "reason": "Competition prep proves he can train, but it is not training on a 4 hour week."
+        },
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "adjacent",
+          "reason": "He lives the 60+ hour week the plan is built around."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "adjacent",
+          "reason": "The analyst years are when he first trained around these hours."
+        }
+      ],
+      "topic": "training"
+    },
+    {
+      "name": "45-Minute Family Meal Prep system",
+      "type": "download",
+      "download_kind": "template",
+      "price": 19,
+      "target_segment": "Busy professionals who want to stay fit",
+      "thesis": "The Sunday prep that feeds his own family for the week in 45 minutes.",
+      "fit_score": {
+        "mean": 0.7,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Strength training",
+          "level": "adjacent",
+          "reason": "Eating for training is next to training, not the same skill."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "adjacent",
+          "reason": "Competition diets are close to meal prep, but not family cooking."
+        },
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "unrelated",
+          "reason": "Banking does not teach meal prep."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "unrelated",
+          "reason": "Banking does not teach meal prep."
+        }
+      ],
+      "topic": "nutrition and meal prep"
+    },
+    {
+      "name": "Non-Target to IB: recruiting mini course",
+      "type": "course",
+      "price": 149,
+      "target_segment": "Young men trying to break into finance",
+      "thesis": "How he got into banking through networking, not the target-school route.",
+      "fit_score": {
+        "mean": 0.65,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "same",
+          "reason": "He holds the job the course is about getting."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "same",
+          "reason": "He got in as an analyst from a non-target school."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "unrelated",
+          "reason": "Physique competition says nothing about recruiting."
+        },
+        {
+          "experience": "Strength training",
+          "level": "unrelated",
+          "reason": "Training says nothing about recruiting."
+        }
+      ],
+      "topic": "investment banking recruiting"
+    },
+    {
+      "name": "Deal Week Accountability Circle",
+      "type": "community",
+      "price": 25,
+      "price_period": "month",
+      "target_segment": "Busy professionals who want to stay fit",
+      "thesis": "A group that keeps busy professionals training through their worst weeks.",
+      "fit_score": {
+        "mean": 0.6,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Strength training",
+          "level": "same",
+          "reason": "The group is about keeping training going."
+        },
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "adjacent",
+          "reason": "He knows deal weeks from the inside."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "adjacent",
+          "reason": "He knows deal weeks from the inside."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "unrelated",
+          "reason": "Competing is not running a group."
+        }
+      ],
+      "topic": "training"
+    },
+    {
+      "name": "1:1 coaching",
+      "type": "meeting",
+      "price": 200,
+      "thesis": "Personal coaching calls.",
+      "fit_score": {
+        "mean": 0.75,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Strength training",
+          "level": "same",
+          "reason": "Coaching would be about training."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "same",
+          "reason": "Competition results back a training coach."
+        },
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "unrelated",
+          "reason": "Banking is not what the coaching is about."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "unrelated",
+          "reason": "Banking is not what the coaching is about."
+        }
+      ],
+      "topic": "training"
+    },
+    {
+      "name": "Training Through a Deal Week: live session",
+      "type": "webinar",
+      "price": 30,
+      "thesis": "A live session on keeping training going through a deal week.",
+      "fit_score": {
+        "mean": 0.5,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Strength training",
+          "level": "same",
+          "reason": "The session is about training."
+        },
+        {
+          "experience": "Investment Banking Associate, M&A",
+          "level": "adjacent",
+          "reason": "He trains through deal weeks himself."
+        },
+        {
+          "experience": "Investment Banking Analyst, M&A",
+          "level": "adjacent",
+          "reason": "He trained through deal weeks as an analyst."
+        },
+        {
+          "experience": "Classic physique competitor",
+          "level": "adjacent",
+          "reason": "Competition prep overlapped with deal weeks."
+        }
+      ],
+      "target_segment": "Busy professionals who want to stay fit",
+      "topic": "training"
+    }
+  ],
+  "sources": {
+    "creator.handle": "missing",
+    "interview": "invented interview answers for the fictional persona",
+    "skills[].proficiency": "missing",
+    "story.transformation": "summarised from the interview quotes",
+    "existing_products": "persona statement: none, a real zero",
+    "constraints.income_target": "missing",
+    "audience": "invented dashboard aggregates for the fictional persona",
+    "audience.avg_views_per_post": "computed by the model from the 11 organic posts in audience.posts",
+    "audience.posts": "invented, last 60 days; dated evenly from 2026-12-05 back to 2026-10-07, newest first; the original view counts (a cut to a fifth was undone after the reach curve was recalibrated); the 2026-12-05 post is tagged immature because it is 0 days old at as_of",
+    "audience.posts_last_90_days": "missing",
+    "audience.engagement_rate": "missing",
+    "audience.email_list_size": "persona statement: 0, a real zero",
+    "past_sales": "persona statement: lifetime sales 0, a real zero",
+    "factors": "judged from the interview answers, each with a verbatim quote; reach is computed from the analytics",
+    "candidate_products[].fit_score": "judged placeholders, sd 0.15",
+    "candidate_products[4].target_segment": "missing",
+    "experience": "invented for the fictional persona; verification levels as stated; the two banking roles share the topic investment banking, so they count as one 4-year career",
+    "candidate_products[].experience_relevance": "judged per product, with a one-line reason each",
+    "warm_network": "interview (invented for the fictional persona)"
+  },
+  "launch_results": [
+    {
+      "product": "The 4-Hour Banker Program",
+      "days": 7,
+      "views": 52378,
+      "sales": 11
+    }
+  ]
+}
