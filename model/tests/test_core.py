@@ -316,7 +316,7 @@ def test_segment_settings_are_configurable():
 
 def test_stacked_multipliers_are_clipped_to_the_configured_band():
     assert DEFAULT_CONFIG.multiplier_clip == (0.33, 3.0)
-    assert DEFAULT_CONFIG.clipped_multipliers == ("fit", "format", "segment", "purchasing_power")
+    assert DEFAULT_CONFIG.clipped_multipliers == ("fit", "format", "segment", "purchasing_power", "warm_network")
     base = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG)
 
     # Everything optimistic at once: fit 1.5 x download 1.422 x segment 2.0 = 4.27.

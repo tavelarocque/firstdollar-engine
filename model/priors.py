@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
-MODEL_VERSION = "0.5.0"
+MODEL_VERSION = "0.7.0"
 
 STAN_SOURCE_URL = "https://stan.store/blog/state-of-the-creator-economy"
 
@@ -110,6 +110,32 @@ PLANNED_PROMOTIONS: int = 6
 # this fraction of the summed views.
 OVERLAP_DISCOUNT: float = 0.6
 
+# Typical views per post for an account of a given size, the reach a typical
+# creator gets and that conversion is calibrated against:
+#     typical views per post = V_ref x (followers / F_ref) ^ b
+# with no cap at the top, so views per follower fall smoothly as
+# (followers) ^ (b - 1) at every size.
+#
+# SOURCED: b = 0.71, the slope of log(views per new video) on log(subscribers)
+# across 120,357 YouTube channels in 2019 (95% CI 0.707 to 0.720; 0.73 to 0.81
+# inside size segments). YouNiverse, Ribeiro and West, ICWSM 2021, CC BY 4.0.
+# See validation/results.json.
+REACH_FOLLOWER_ELASTICITY: float = 0.71
+
+# F_ref, the 10K to 100K tier midpoint (10 ^ 4.5).
+REACH_REF_FOLLOWERS: float = 31_623.0
+
+# ASSUMPTION: typical views per post per follower at F_ref, so
+# V_ref = 1.0 x 31,623 views. It sits between the YouTube median of about
+# 1.1x in the 10K to 100K tier (an upper bound, since YouTube's weekly views
+# include the back catalogue) and one real Instagram account at about 1.2x.
+REACH_REF_VIEWS_PER_FOLLOWER: float = 1.0
+
+# Typical 30-day reach = typical views per post x PLANNED_PROMOTIONS x
+# OVERLAP_DISCOUNT, at their default values. A run that changes the planned
+# promotions changes that creator's reach, not the typical reach the
+# conversion rate is calibrated against.
+
 # ASSUMPTION: lognormal sigma of 30-day reach when the profile has no view
 # variability (std_views_per_post missing).
 REACH_SIGMA_FALLBACK: float = 0.5
@@ -174,32 +200,45 @@ SEGMENT_SHARE_FLOOR: float = 0.1
 # CONVERSION
 # ---------------------------------------------------------------------------
 
-# ASSUMPTION: no cliffs between tiers. Stan's tier revenue and our typical
-# reach are pinned at the tier midpoints (TIER_LOG10_MIDPOINTS) and
+# ASSUMPTION: no cliffs between tiers. Stan's tier revenue and the conversion
+# adjustment are pinned at the tier midpoints (TIER_LOG10_MIDPOINTS) and
 # interpolated log-linearly in log10(followers) between them, so the conversion
 # prior moves smoothly as followers change. Below the first midpoint and above
 # the last one the end values are held flat. Set to False to get the raw step
 # function by tier (useful to show why the interpolation is there).
 INTERPOLATE_TIERS: bool = True
 
-# ASSUMPTION (tuned): typical 30-day effective reach for a creator at each tier
-# midpoint, on the same footing as the reach formula above (avg views per post
-# x promotions x overlap x segment multiplier). The conversion prior at the
-# $67 anchor is
-#     (monthly revenue / 67) / typical monthly reach.
-# These values were tuned with ``python -m model calibrate --suggest`` so that
-# the synthetic population below reproduces Stan's four tier revenue figures.
-# Re-tune them whenever a calibration assumption changes.
-TIER_TYPICAL_MONTHLY_REACH: Dict[str, float] = {
-    "under_1k": 465.0,
-    "1k_10k": 3_310.0,
-    "10k_100k": 17_200.0,
-    "100k_plus": 155_000.0,
+# The conversion prior at the $67 anchor, per viewer of the promotion posts:
+#     (Stan monthly revenue / 67) / typical monthly reach x adjustment
+# Typical monthly reach comes from the curve in the REACH section.
+#
+# ASSUMPTION (tuned, backed out): the adjustment per tier midpoint, interpolated
+# like the revenue anchor. It is what makes the synthetic population below
+# reproduce Stan's four tier revenue figures: it absorbs the population
+# averages of the other multipliers (fit, format, segment, price mix, reach
+# spread). Tuned with ``python -m model calibrate --suggest``; re-tune whenever
+# a calibration assumption changes.
+TIER_CONVERSION_ADJUSTMENT: Dict[str, float] = {
+    "under_1k": 0.627,
+    "1k_10k": 0.768,
+    "10k_100k": 0.740,
+    "100k_plus": 0.864,
 }
-# Implied conversion per viewer at the $67 anchor, at the tier midpoints: about
-# 0.29%, 0.12%, 0.058% and 0.013% from the smallest tier to the largest. Stan
-# revenue grows far more slowly than audience size, so small accounts convert
-# better per view.
+
+
+def _typical_monthly_reach_at(followers: float) -> float:
+    """Typical 30-day reach from the curve above, at the default settings."""
+    views = REACH_REF_FOLLOWERS * REACH_REF_VIEWS_PER_FOLLOWER * (
+        followers / REACH_REF_FOLLOWERS
+    ) ** REACH_FOLLOWER_ELASTICITY
+    return views * PLANNED_PROMOTIONS * OVERLAP_DISCOUNT
+
+
+# DERIVED, not inputs: the typical reach at each tier midpoint, for display and
+# for validation/run_validation.py.
+TIER_TYPICAL_MONTHLY_REACH: Dict[str, float] = {
+    tier: _typical_monthly_reach_at(10 ** mid) for tier, mid in TIER_LOG10_MIDPOINTS.items()
+}
 
 # ASSUMPTION: price elasticity of conversion relative to the $67 anchor.
 # conversion multiplier = (price / 67) ** (-PRICE_ELASTICITY), clipped to
@@ -348,7 +387,7 @@ PURCHASING_POWER_REFERENCE: float = 1.0
 # Which multipliers are inside the stack clip. Price is not in the stack: it
 # has its own clip (PRICE_MULTIPLIER_CLIP above). Add "price" here to put it
 # under the stack clip as well.
-CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment", "purchasing_power")
+CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment", "purchasing_power", "warm_network")
 
 # ASSUMPTION: the prior is worth this many pseudo-SALES. The equivalent number
 # of pseudo-viewers is m = PRIOR_PSEUDO_SALES / prior conversion rate for the
@@ -362,6 +401,143 @@ PRIOR_PSEUDO_SALES: float = 5.0
 
 # Numerical guard rails for the conversion mean (not a modelling choice).
 CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
+
+# ---------------------------------------------------------------------------
+# EXPERIENCE (the person's own track record, per product)
+# ---------------------------------------------------------------------------
+#
+# Each experience entry j gets a score for each product p:
+#     E_jp = R_jp x S x f(t) x D(a) x V x O
+# and the entries are combined per product with a saturating sum:
+#     E_p = 1 - exp(-sum_j E_jp)
+# E_p is an evidence item for the expertise and credibility factors, which
+# then move the product's fit score before the one fit shrinkage.
+EXPERIENCE: bool = True
+
+# R, relevance of the entry to the product's topic. ASSUMPTION. Judged per
+# product for now and stored in the profile with a one-line reason.
+EXPERIENCE_RELEVANCE: Dict[str, float] = {"same": 1.0, "adjacent": 0.6, "unrelated": 0.2}
+
+# Relevance used when the profile gives no judgement for an entry and product.
+EXPERIENCE_RELEVANCE_DEFAULT: str = "unrelated"
+
+# S, seniority = base + step x (job_zone - 1). ASSUMPTION, anchored to the
+# five O*NET Job Zones (1 = little preparation needed, 5 = extensive).
+SENIORITY_BASE: float = 0.6
+SENIORITY_STEP: float = 0.1
+
+# f(t), tenure with t in years: (1 - exp(-t / scale)) / (1 - exp(-cap / scale)),
+# capped at 1. SOURCED SHAPE: fitted to the concave experience-wage profile in
+# Lagakos, Moll, Porzio, Qian and Schoellman (2018), "Life Cycle Wage Growth
+# across Countries", Journal of Political Economy 126(2). ASSUMPTION: that
+# buyers perceive experience along the same curve that wages follow.
+TENURE_SCALE_YEARS: float = 12.0
+TENURE_CAP_YEARS: float = 25.0
+
+# D(a), recency with a = years since the role ended: exp(-a x ln 2 / half-life).
+# 1.0 for a current role. ASSUMPTION: a 5-year half-life. Deliberately mild:
+# stable traits should be decayed only lightly (Koren 2009, "Collaborative
+# Filtering with Temporal Dynamics", KDD).
+RECENCY_HALF_LIFE_YEARS: float = 5.0
+
+# V, verification. SOURCED RANGE: Agrawal, Lacetera and Lyons (2013);
+# Kassi and Lehdonvirta (2019); Athey and Palikot (2024), on how much verified
+# or platform-certified experience is worth over unverified claims.
+VERIFICATION_WEIGHT: Dict[str, float] = {"claimed": 0.85, "linked": 0.92, "verified": 1.0}
+
+# ASSUMPTION: an unverified entry is also a noisier piece of evidence. This is
+# the standard deviation it carries into the factor scores.
+VERIFICATION_SD: Dict[str, float] = {"claimed": 0.10, "linked": 0.06, "verified": 0.03}
+
+# O, outcome evidence = min(cap, 1 + slope x ln(1 + n)), n = the number of
+# quantified outcomes listed for the entry (an outcome given with a count,
+# such as {"text": "deals closed", "count": 6}, counts that many). ASSUMPTION.
+OUTCOME_SLOPE: float = 0.2
+OUTCOME_CAP: float = 1.4
+
+# Career merging. Consecutive or overlapping entries in the same field (the
+# same ``topic``) are one career: an analyst who became an associate has one
+# 4-year banking career, not two 2-year ones, because the tenure curve is
+# concave and would otherwise undercount it. The career's tenure is the union
+# of the entries' years (overlaps counted once), its job zone is the latest
+# role's, its verification is the best level among them, and its outcomes are
+# pooled (counts with the same text add up). The individual entries stay in
+# the output for transparency.
+MERGE_CAREERS: bool = True
+
+# ASSUMPTION: entries this many years apart or closer still count as
+# consecutive (a short gap between roles does not break a career).
+CAREER_MERGE_GAP_YEARS: float = 1.0
+
+# How much each format leans on the expertise and credibility factors. COARSE
+# TIERS, not fitted numbers: unit-style weights are robust when there is no
+# data to fit (Dawes 1979, "The Robust Beauty of Improper Linear Models",
+# American Psychologist). Expertise matters more as price and risk rise
+# (Zhang et al. 2024, Journal of Innovation and Knowledge; Biswas, Biswas and
+# Das 2006, Journal of Advertising; Chiu et al. 2021, JMIR).
+# ASSUMPTION: membership is not in the reviewed list and is given the
+# community tier.
+EXPERTISE_LOADING: Dict[str, float] = {
+    "meeting": 1.0,
+    "course": 1.0,
+    "webinar": 0.5,
+    "community": 0.5,
+    "membership": 0.5,
+    "download": 0.25,
+}
+
+# Evidence is combined into a factor score by precision weighting:
+#     w_i = r_i x decay_i / sigma_i^2
+#     score = (mu0 / tau0^2 + sum w_i x_i) / (1 / tau0^2 + sum w_i)
+#     sd    = (1 / tau0^2 + sum w_i) ^ (-1/2)
+# ASSUMPTION: a weak prior (mean 0.5, sd 0.25), so the evidence dominates. The
+# fit shrinkage above (k = tau^2 / (tau^2 + sd^2)) stays the one deliberate
+# shrink in the model.
+FACTOR_PRIOR_MEAN: float = 0.5
+FACTOR_PRIOR_SD: float = 0.25
+
+# ASSUMPTION: how far the expertise and credibility factors can move a fit
+# score. fit_after = fit + loading x shift x (factor - 0.5) / 0.5, so at full
+# loading a factor of 1.0 adds this much to the fit and a factor of 0 takes it
+# away.
+EXPERIENCE_FIT_SHIFT: float = 0.15
+
+# Guard against double shrinkage: warn when the spread (standard deviation) of
+# fit scores across the products falls below this after the experience step.
+FIT_SPREAD_WARNING: float = 0.05
+
+# ---------------------------------------------------------------------------
+# WARM NETWORK
+# ---------------------------------------------------------------------------
+#
+# Some of the people who see the launch know the creator personally, and the
+# creator can also message some contacts directly. Two effects:
+#
+# 1. Warm conversion. A viewer who knows the creator converts at
+#    WARM_CONVERSION_MULTIPLIER times a cold viewer. With a warm share s of
+#    reach, conversion is multiplied by (1 - s) + s x WARM_CONVERSION_MULTIPLIER.
+# 2. Direct outreach. A separate small channel: reachable_contacts x
+#    OUTREACH_PURCHASE_RATE expected sales per product in the launch window,
+#    on top of the sales from posts.
+#
+# HOOK: this is the term the future vouch/trust feature extends. A buyer who
+# is vouched for by someone in the creator's network would move from the cold
+# share to the warm share, or get a multiplier of their own, here.
+WARM_NETWORK: bool = True
+
+# EXTRAPOLATED, sourced range 1.2 to 1.3x. Referred customers are worth more
+# and stay longer than other customers in Schmitt, Skiera and Van den Bulte
+# (2011), "Referral Programs and Customer Value", Journal of Marketing 75(1),
+# a German bank. Word of mouth recruits members far more effectively than
+# traditional marketing in Trusov, Bucklin and Pauwels (2009), "Effects of
+# Word-of-Mouth Versus Traditional Marketing", Journal of Marketing 73(5), a
+# social network site. Neither study measures creator product purchases, so
+# applying 1.25x to them is an extrapolation.
+WARM_CONVERSION_MULTIPLIER: float = 1.25
+
+# ASSUMPTION: share of directly messaged contacts who buy within the launch
+# window (response times purchase). No source yet.
+OUTREACH_PURCHASE_RATE: float = 0.02
 
 # ---------------------------------------------------------------------------
 # AUDIENCE SIGNALS (reported next to the tickets, not used in the ranking)
@@ -440,6 +616,14 @@ RANKING_METRIC: str = "p_sale"
 # the guard it would let a much cheaper, much less valuable product win.
 RANKING_NEAR_TIE: float = 0.02
 
+# The hours budget binds. Products whose expected creator-hours fit the budget
+# over the launch window (hours per week x weeks per month) are ranked first.
+# Products that need more hours come after all of them, ranked among
+# themselves and flagged "over budget". Infeasible products come last. A plan
+# the person has no time to build is not a first product, however good its
+# numbers look. Set to False to rank on the metric alone.
+BUDGET_BINDS: bool = True
+
 # Winner's curse correction (Smith and Winkler 2006, "The Optimizer's Curse",
 # Management Science 52(3)): the option that ranks first on noisy estimates
 # tends to be one whose estimate came out too high. After ranking, the top
@@ -493,13 +677,13 @@ CALIBRATION_FOLLOWER_RANGE: Dict[str, Tuple[float, float]] = {
     "100k_plus": (100_000.0, 1_000_000.0),
 }
 
-# ASSUMPTION: median average-views-per-post as a share of followers. Falls with
-# account size, as organic reach rates usually do.
+# The population's median views per post follow the typical-views curve in
+# the REACH section, followers by followers.
+# DERIVED, not an input: that median as a share of followers at each tier
+# midpoint, for display and for validation/run_validation.py.
 CALIBRATION_VIEW_RATE: Dict[str, float] = {
-    "under_1k": 0.30,
-    "1k_10k": 0.20,
-    "10k_100k": 0.12,
-    "100k_plus": 0.08,
+    tier: _typical_monthly_reach_at(10 ** mid) / (PLANNED_PROMOTIONS * OVERLAP_DISCOUNT) / 10 ** mid
+    for tier, mid in TIER_LOG10_MIDPOINTS.items()
 }
 
 # ASSUMPTION: creator-to-creator lognormal spread of that view rate.
@@ -578,8 +762,11 @@ class ModelConfig:
     segment_relevance_factor: float = SEGMENT_RELEVANCE_FACTOR
     segment_share_floor: float = SEGMENT_SHARE_FLOOR
 
-    tier_typical_monthly_reach: Dict[str, float] = field(
-        default_factory=lambda: dict(TIER_TYPICAL_MONTHLY_REACH)
+    reach_follower_elasticity: float = REACH_FOLLOWER_ELASTICITY
+    reach_ref_followers: float = REACH_REF_FOLLOWERS
+    reach_ref_views_per_follower: float = REACH_REF_VIEWS_PER_FOLLOWER
+    tier_conversion_adjustment: Dict[str, float] = field(
+        default_factory=lambda: dict(TIER_CONVERSION_ADJUSTMENT)
     )
     tier_log10_midpoints: Dict[str, float] = field(
         default_factory=lambda: dict(TIER_LOG10_MIDPOINTS)
@@ -601,6 +788,9 @@ class ModelConfig:
     multiplier_clip: Tuple[float, float] = MULTIPLIER_CLIP
     clipped_multipliers: Tuple[str, ...] = CLIPPED_MULTIPLIERS
     purchasing_power: bool = PURCHASING_POWER
+    warm_network: bool = WARM_NETWORK
+    warm_conversion_multiplier: float = WARM_CONVERSION_MULTIPLIER
+    outreach_purchase_rate: float = OUTREACH_PURCHASE_RATE
     purchasing_power_weights: Dict[str, float] = field(
         default_factory=lambda: dict(PURCHASING_POWER_WEIGHTS)
     )
@@ -609,6 +799,25 @@ class ModelConfig:
     )
     purchasing_power_default_tier: str = PURCHASING_POWER_DEFAULT_TIER
     purchasing_power_reference: float = PURCHASING_POWER_REFERENCE
+    experience: bool = EXPERIENCE
+    experience_relevance: Dict[str, float] = field(default_factory=lambda: dict(EXPERIENCE_RELEVANCE))
+    experience_relevance_default: str = EXPERIENCE_RELEVANCE_DEFAULT
+    seniority_base: float = SENIORITY_BASE
+    seniority_step: float = SENIORITY_STEP
+    tenure_scale_years: float = TENURE_SCALE_YEARS
+    tenure_cap_years: float = TENURE_CAP_YEARS
+    recency_half_life_years: float = RECENCY_HALF_LIFE_YEARS
+    verification_weight: Dict[str, float] = field(default_factory=lambda: dict(VERIFICATION_WEIGHT))
+    verification_sd: Dict[str, float] = field(default_factory=lambda: dict(VERIFICATION_SD))
+    outcome_slope: float = OUTCOME_SLOPE
+    merge_careers: bool = MERGE_CAREERS
+    career_merge_gap_years: float = CAREER_MERGE_GAP_YEARS
+    outcome_cap: float = OUTCOME_CAP
+    expertise_loading: Dict[str, float] = field(default_factory=lambda: dict(EXPERTISE_LOADING))
+    factor_prior_mean: float = FACTOR_PRIOR_MEAN
+    factor_prior_sd: float = FACTOR_PRIOR_SD
+    experience_fit_shift: float = EXPERIENCE_FIT_SHIFT
+    fit_spread_warning: float = FIT_SPREAD_WARNING
     prior_pseudo_sales: float = PRIOR_PSEUDO_SALES
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 
@@ -623,6 +832,7 @@ class ModelConfig:
 
     ranking_metric: str = RANKING_METRIC
     ranking_near_tie: float = RANKING_NEAR_TIE
+    budget_binds: bool = BUDGET_BINDS
     resimulate_top_n: int = RESIMULATE_TOP_N
 
     kelly_fraction: float = KELLY_FRACTION
@@ -634,9 +844,6 @@ class ModelConfig:
 
     calibration_follower_range: Dict[str, Tuple[float, float]] = field(
         default_factory=lambda: dict(CALIBRATION_FOLLOWER_RANGE)
-    )
-    calibration_view_rate: Dict[str, float] = field(
-        default_factory=lambda: dict(CALIBRATION_VIEW_RATE)
     )
     calibration_view_rate_sigma: float = CALIBRATION_VIEW_RATE_SIGMA
     calibration_product_mix: Dict[str, float] = field(

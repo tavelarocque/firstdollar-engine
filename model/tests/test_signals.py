@@ -406,3 +406,51 @@ def test_cli_reach_source_flag(tmp_path, capsys):
     assert fitted["reach_source"] == "posts" and tier["reach_source"] == "tier"
     assert fitted["assumptions"]["reach_source"] == "auto" and tier["assumptions"]["reach_source"] == "tier"
     assert tier["signals"]["reach"]["post_fit"] is None or tier["signals"]["reach"]["posts_listed"] == 12
+
+
+# ---- factor sheet and the demo persona -------------------------------------
+
+
+def test_factor_quotes_are_checked_against_the_interview():
+    data = profile_dict()
+    data["interview"] = {"work": "Four years in IB, closed six deals.", "goal": "No calls."}
+    data["factors"] = {
+        "credibility": {"mean": 0.6, "sd": 0.1, "quotes": ["Four years in IB, closed six deals."]},
+        "reach": {"mean": 0.5, "quotes": ["I have a million followers."]},
+        "demand_pull": {"mean": 1.4, "quotes": ["No calls."]},
+        "expertise_depth": {"mean": 0.5, "quotes": []},
+        "charisma": {"mean": 0.5, "quotes": ["No calls."]},
+    }
+    warnings = "\n".join(parse_profile(data).warnings)
+    assert "factors.credibility" not in warnings
+    assert "factors.reach quote is not in the interview answers: 'I have a million followers.'" in warnings
+    assert "factors.demand_pull.mean should be a number from 0 to 1" in warnings
+    assert "factors.expertise_depth has no supporting quote" in warnings
+    assert "factors.charisma is not one of the 8 factors" in warnings
+    assert "factors.niche_specificity is not scored" in warnings
+
+
+def test_marcus_demo_persona_is_labelled_fictional_and_runs():
+    from model.profile import FACTOR_NAMES, load_profile
+
+    from .helpers import EXAMPLES
+
+    profile = load_profile(EXAMPLES / "marcus_banker_bb.json")
+    assert profile.raw["fictional"] is True
+    assert profile.raw["note"].startswith("Fictional demo persona. Numbers are invented")
+    assert set(profile.factors) == set(FACTOR_NAMES)
+    assert not [w for w in profile.warnings if w.startswith("factors.")], "every factor has a verbatim quote"
+    assert profile.audience.views_source == "posts"
+    assert all(c.fit_sd == 0.15 and c.fit_basis == "judged" for c in profile.candidates)
+
+    report = run_model(profile, ModelConfig(n_draws=2_000), seed=42)
+    assert report["reach_source"] == "posts" and report["signals"]["reach"]["posts_used"] == 11
+    assert report["conversion_basis"] == "prior_only"
+    call = report["tickets"][-1]
+    assert call["name"] == "1:1 coaching" and call["feasible"] is False
+    assert "said no to calls" in " ".join(call["notes"])
+    assert report["hours_budget_30_days"] == 16
+    assert report["tickets"][0]["fit_basis"] == "judged"
+    flagged = report["signals"]["intent"]["flagged_posts"]
+    assert [p["label"] for p in flagged] == ["IB analyst vs associate hours"]
+    assert "how_to_demand" in flagged[0]["tags"]

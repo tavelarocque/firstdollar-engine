@@ -18,7 +18,7 @@ import sys
 from dataclasses import replace
 from typing import List, Optional
 
-from .calibration import calibrate, format_calibration_table, suggest_typical_reach
+from .calibration import calibrate, format_calibration_table, suggest_conversion_adjustment
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, REACH_SOURCES, ModelConfig
 from .profile import ProfileError, load_profile
 from .report import run_model
@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     cal.add_argument(
         "--suggest",
         action="store_true",
-        help="also print tuned TIER_TYPICAL_MONTHLY_REACH values to paste into priors.py",
+        help="also print tuned TIER_CONVERSION_ADJUSTMENT values to paste into priors.py",
     )
     return parser
 
@@ -118,11 +118,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         rows = calibrate(DEFAULT_CONFIG, n_per_tier=args.n, seed=args.seed)
         print(format_calibration_table(rows))
         if args.suggest:
-            tuned = suggest_typical_reach(DEFAULT_CONFIG, seed=args.seed)
+            tuned = suggest_conversion_adjustment(DEFAULT_CONFIG, seed=args.seed)
             print("")
-            print("Suggested TIER_TYPICAL_MONTHLY_REACH (paste into model/priors.py):")
+            print("Suggested TIER_CONVERSION_ADJUSTMENT (paste into model/priors.py):")
             for tier, value in tuned.items():
-                print('    "%s": %.0f,' % (tier, value))
+                print('    "%s": %.3f,' % (tier, value))
         return 0 if all(row.within_tolerance for row in rows) else 1
 
     return 2

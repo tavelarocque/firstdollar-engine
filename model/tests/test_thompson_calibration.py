@@ -7,7 +7,7 @@ from collections import Counter
 import pytest
 
 from model import priors
-from model.calibration import calibrate, format_calibration_table, suggest_typical_reach
+from model.calibration import calibrate, format_calibration_table, suggest_conversion_adjustment
 from model.conversion import conversion_posterior
 from model.priors import DEFAULT_CONFIG, ModelConfig
 from model.thompson import ThompsonSampler
@@ -98,19 +98,19 @@ def test_calibration_matches_stan_tiers_within_stated_tolerance():
 
 
 def test_calibration_detects_a_mistuned_assumption():
-    reach = dict(priors.TIER_TYPICAL_MONTHLY_REACH)
-    reach["1k_10k"] *= 2.0
-    rows = calibrate(ModelConfig(tier_typical_monthly_reach=reach), seed=1)
+    adjustment = dict(priors.TIER_CONVERSION_ADJUSTMENT)
+    adjustment["1k_10k"] *= 0.5
+    rows = calibrate(ModelConfig(tier_conversion_adjustment=adjustment), seed=1)
     by_tier = {row.tier: row for row in rows}
     assert not by_tier["1k_10k"].within_tolerance
     assert by_tier["1k_10k"].ratio < 0.75
     assert by_tier["100k_plus"].within_tolerance, "a tier two steps away is unaffected"
 
 
-def test_suggested_reach_recovers_from_a_bad_start():
-    bad = {tier: value * 3.0 for tier, value in priors.TIER_TYPICAL_MONTHLY_REACH.items()}
-    tuned = suggest_typical_reach(
-        ModelConfig(tier_typical_monthly_reach=bad), n_per_tier=100_000, seed=5
+def test_suggested_adjustment_recovers_from_a_bad_start():
+    bad = {tier: value * 3.0 for tier, value in priors.TIER_CONVERSION_ADJUSTMENT.items()}
+    tuned = suggest_conversion_adjustment(
+        ModelConfig(tier_conversion_adjustment=bad), n_per_tier=100_000, seed=5
     )
-    for tier, value in priors.TIER_TYPICAL_MONTHLY_REACH.items():
+    for tier, value in priors.TIER_CONVERSION_ADJUSTMENT.items():
         assert tuned[tier] == pytest.approx(value, rel=0.10)

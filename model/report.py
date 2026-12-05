@@ -10,10 +10,12 @@ import numpy as np
 from . import priors
 from .calibration import calibration_summary
 from .conversion import fit_factor, revenue_anchor, tier_for_followers, tier_label
+from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
 from .signals import audience_signals, purchasing_power
+from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
     metric_value,
@@ -77,6 +79,96 @@ def _key_risk(sim: ProductSimulation, p_sale: float, p_capacity: float, hours: f
     return "Reach varies a lot from post to post (sigma %.2f), which drives the range." % sim.reach_sigma
 
 
+def _entry_phrase(entry: Any) -> str:
+    """Short description of one career: title, years, verification, outcomes."""
+    title = entry.title
+    if len(entry.roles) > 1:
+        earlier = len(entry.roles) - 1
+        title = "%s and %d earlier role%s" % (title, earlier, "" if earlier == 1 else "s")
+    years = "%g yrs" % round(entry.tenure_years, 1)
+    outcomes = ", ".join(entry.outcomes) if entry.outcomes else "no outcomes listed"
+    return "%s, %s, %s, %s" % (title, years, entry.verification_level, outcomes)
+
+
+def _experience_reason(sim: ProductSimulation, config: ModelConfig) -> str:
+    """One line for the experience driver, with the assumptions named."""
+    exp = sim.experience
+    if exp is None or not exp.careers:
+        return "No experience entries in the profile: no adjustment."
+    if not exp.applied:
+        return "Experience weighting is switched off (experience score %.2f)." % exp.score
+    multiplier = float(fit_factor(exp.fit_after, config)) / float(fit_factor(exp.fit_before, config))
+    relevant = [e for e in exp.top_careers if e.relevance_level != "unrelated"][:2] or exp.top_careers[:1]
+    return (
+        "Experience: x%.2f (%s). Experience score %.2f for this product; the %s format leans on "
+        "expertise at %g, so fit moves from %.2f to %.2f. ASSUMPTION: the relevance, seniority, "
+        "outcome and loading weights and the size of the fit shift are our own choices. The tenure "
+        "curve follows Lagakos et al. 2018 and the verification weights a sourced range."
+        % (
+            multiplier,
+            "; ".join(_entry_phrase(e) for e in relevant),
+            exp.score,
+            sim.product.type,
+            exp.loading,
+            exp.fit_before,
+            exp.fit_after,
+        )
+    )
+
+
+def _score_dict(e: Any) -> Dict[str, Any]:
+    """Every component of one scored career or entry."""
+    return {
+        "title": e.title,
+        "roles": list(e.roles),
+        "counted_in": e.counted_in,
+        "relevance_level": e.relevance_level,
+        "relevance_reason": e.relevance_reason,
+        "relevance_judged": e.relevance_judged,
+        "relevance": e.relevance,
+        "seniority": round(e.seniority, 4),
+        "tenure_years": e.tenure_years,
+        "tenure": round(e.tenure, 4),
+        "years_since": e.years_since,
+        "recency": round(e.recency, 4),
+        "verification_level": e.verification_level,
+        "verification": e.verification,
+        "sd": e.sd,
+        "outcomes": list(e.outcomes),
+        "outcome_count": e.outcome_count,
+        "outcome": round(e.outcome, 4),
+        "score": round(e.score, 4),
+    }
+
+
+def _experience_block(sim: ProductSimulation, config: ModelConfig) -> Optional[Dict[str, Any]]:
+    """The experience detail of a ticket, or None without experience entries.
+
+    ``careers`` are what the score is built from. ``entries`` are the
+    individual entries scored on their own, for transparency; each names the
+    career it is counted in.
+    """
+    exp = sim.experience
+    if exp is None or not exp.careers:
+        return None
+    return {
+        "applied": exp.applied,
+        "score": round(exp.score, 4),
+        "sd": round(exp.sd, 4),
+        "format_loading": exp.loading,
+        "expertise": {"mean": round(exp.expertise[0], 4), "sd": round(exp.expertise[1], 4)},
+        "credibility": {"mean": round(exp.credibility[0], 4), "sd": round(exp.credibility[1], 4)},
+        "factor": round(exp.factor, 4),
+        "fit_before": round(exp.fit_before, 4),
+        "fit_after": round(exp.fit_after, 4),
+        "multiplier": round(
+            float(fit_factor(exp.fit_after, config)) / float(fit_factor(exp.fit_before, config)), 4
+        ),
+        "careers": [_score_dict(e) for e in exp.top_careers],
+        "entries": [_score_dict(e) for e in exp.entries],
+    }
+
+
 def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
     """Waterfall from the base rate to the final conversion rate for a product.
 
@@ -116,17 +208,22 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         )
 
     fit = sim.fit
+    judged_fit = product.fit_score
+    judged_fit_factor = float(fit_factor(judged_fit, config))
     raw_fit_factor = float(fit_factor(fit.raw, config))
-    if fit.raw == 0.5:
-        fit_reason = "Interview fit score 0.50, give or take %.2f: neutral." % fit.sd
+    fit_label = "Judged fit score" if product.fit_basis == "judged" else "Interview fit score"
+    if judged_fit == 0.5:
+        fit_reason = "%s 0.50, give or take %.2f: neutral." % (fit_label, fit.sd)
     else:
-        fit_reason = "Interview fit score %.2f, give or take %.2f (0.5 is neutral): %s." % (
-            fit.raw,
+        fit_reason = "%s %.2f, give or take %.2f (0.5 is neutral): %s." % (
+            fit_label,
+            judged_fit,
             fit.sd,
             "a strong match between this person and this product"
-            if fit.raw > 0.5
+            if judged_fit > 0.5
             else "a weak match between this person and this product",
         )
+    experience_reason = _experience_reason(sim, config)
     if not config.fit_shrinkage:
         shrink_reason = "Fit shrinkage is switched off."
     elif fit.k >= 1.0:
@@ -202,6 +299,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         * post.format_factor
         * post.segment_factor
         * post.purchasing_power_factor
+        * post.warm_network_factor
     )
     clip_value = post.prior_mean / unclipped
     if abs(clip_value - 1.0) < 1e-9:
@@ -236,11 +334,13 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
 
     raw_steps = [
         ("price", "Price", post.price_factor, price_reason),
-        ("fit", "Fit", raw_fit_factor, fit_reason),
+        ("fit", "Fit", judged_fit_factor, fit_reason),
+        ("experience", "Experience", raw_fit_factor / judged_fit_factor, experience_reason),
         ("fit_shrinkage", "Fit shrinkage", post.fit_factor / raw_fit_factor, shrink_reason),
         ("format", "Format demand", post.format_factor, format_reason),
         ("segment", "Target segment", post.segment_factor, segment_reason),
         ("purchasing_power", "Purchasing power", post.purchasing_power_factor, power_reason),
+        ("warm_network", "Warm network", post.warm_network_factor, warm_reason(profile, config)),
         ("clip", "Multiplier clip", clip_value, clip_reason),
         ("own_data", "Own sales data", post.mean / post.prior_mean, own_reason),
     ]
@@ -254,12 +354,19 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
     return {
         "unit": "purchases per viewer of the promotion posts",
         "base_rate": float(post.base_conversion),
-        "base_reason": "Stan average of $%s per month at %s followers, divided by the $%.0f average sale and a typical reach of %s viewers."
+        "base_reason": "Stan average of $%s per month at %s followers, divided by the $%.0f average sale "
+        "and a typical reach of %s viewers (typical views per post %s from the YouNiverse slope %g, x %d "
+        "posts x %g overlap), times the calibration adjustment %.2f."
         % (
             "{:,.0f}".format(post.revenue_anchor),
             "{:,.0f}".format(profile.audience.followers),
             anchor,
             "{:,.0f}".format(post.typical_reach),
+            "{:,.0f}".format(post.typical_reach / (priors.PLANNED_PROMOTIONS * priors.OVERLAP_DISCOUNT)),
+            config.reach_follower_elasticity,
+            priors.PLANNED_PROMOTIONS,
+            priors.OVERLAP_DISCOUNT,
+            post.conversion_adjustment,
         ),
         "steps": steps,
         "final_rate": float(post.mean),
@@ -315,9 +422,11 @@ def build_ticket(
     budget = profile.constraints.hours_per_week * config.weeks_per_month
     post = sim.posterior
     notes = list(sim.notes)
+    budget_flag = None
     if mean_hours > budget and sim.feasible:
+        budget_flag = "over budget: needs %.0f hrs, you have %.0f" % (mean_hours, budget)
         notes.append(
-            "Needs about %.0f creator-hours; the 30-day budget is %.0f." % (mean_hours, budget)
+            "Over budget: needs about %.0f creator-hours; the 30-day budget is %.0f." % (mean_hours, budget)
         )
     headline = _headline(sim, profile, config)
     return {
@@ -327,9 +436,12 @@ def build_ticket(
         "target_segment": sim.product.target_segment,
         "segment_share": profile.segment_share(sim.product.target_segment),
         "thesis": sim.product.thesis,
-        "fit_score": round(sim.fit.raw, 4),
+        "fit_score": round(sim.product.fit_score, 4),
+        "fit_after_experience": round(sim.fit.raw, 4),
+        "experience": _experience_block(sim, config),
         "fit_sd": round(sim.fit.sd, 4),
         "fit_source": sim.product.fit_source,
+        "fit_basis": sim.product.fit_basis,
         "fit_shrinkage": {
             "shrunk": round(sim.fit.shrunk, 4),
             "sd_after": round(sim.fit.sd_after, 4),
@@ -352,7 +464,9 @@ def build_ticket(
         "sharpe_like": headline["sharpe_like"],
         "ranking_metric_value": headline["ranking_metric_value"],
         "selection_run": _headline(selection_sim, profile, config) if selection_sim else None,
+        "outreach_expected_sales": round(sim.outreach_expected_sales, 4),
         "within_time_budget": bool(mean_hours <= budget),
+        "budget_flag": budget_flag,
         "capacity": sim.capacity,
         "p_capacity_binds": _prob(p_capacity),
         "reach": {
@@ -369,6 +483,7 @@ def build_ticket(
             "tier": post.tier,
             "revenue_anchor": _money(post.revenue_anchor),
             "typical_reach": round(post.typical_reach, 1),
+            "conversion_adjustment": round(post.conversion_adjustment, 4),
             "base_conversion": _rate(post.base_conversion),
             "price_factor": round(post.price_factor, 4),
             "price_factor_unclipped": round(post.price_factor_unclipped, 4),
@@ -377,6 +492,7 @@ def build_ticket(
             "segment_share_used": round(sim.segment_share_used, 4),
             "segment_factor": round(post.segment_factor, 4),
             "purchasing_power_factor": round(post.purchasing_power_factor, 4),
+            "warm_network_factor": round(post.warm_network_factor, 4),
             "stacked_multiplier": round(post.stacked_multiplier, 4),
             "clip_factor": round(post.clip_factor, 4),
             "prior_mean": _rate(post.prior_mean),
@@ -437,6 +553,9 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "post_tags_excluded_from_reach": list(config.post_tags_excluded_from_reach),
         "intent_half_life_days": config.intent_half_life_days,
         "purchasing_power": config.purchasing_power,
+        "warm_network": config.warm_network,
+        "warm_conversion_multiplier": config.warm_conversion_multiplier,
+        "outreach_purchase_rate": config.outreach_purchase_rate,
         "purchasing_power_weights": dict(config.purchasing_power_weights),
         "purchasing_power_default_tier": config.purchasing_power_default_tier,
         "purchasing_power_reference": config.purchasing_power_reference,
@@ -444,6 +563,22 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "price_anchor": config.overall_avg_per_sale,
         "price_elasticity": config.price_elasticity,
         "price_multiplier_clip": list(config.price_multiplier_clip),
+        "experience": config.experience,
+        "experience_relevance": dict(config.experience_relevance),
+        "seniority_base": config.seniority_base,
+        "seniority_step": config.seniority_step,
+        "tenure_scale_years": config.tenure_scale_years,
+        "tenure_cap_years": config.tenure_cap_years,
+        "recency_half_life_years": config.recency_half_life_years,
+        "verification_weight": dict(config.verification_weight),
+        "verification_sd": dict(config.verification_sd),
+        "outcome_slope": config.outcome_slope,
+        "outcome_cap": config.outcome_cap,
+        "expertise_loading": dict(config.expertise_loading),
+        "factor_prior_mean": config.factor_prior_mean,
+        "factor_prior_sd": config.factor_prior_sd,
+        "experience_fit_shift": config.experience_fit_shift,
+        "fit_spread_warning": config.fit_spread_warning,
         "fit_shrinkage": config.fit_shrinkage,
         "fit_shrink_fallback": config.fit_shrink_fallback,
         "fit_shrink_min_group": config.fit_shrink_min_group,
@@ -457,7 +592,11 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "clipped_multipliers": list(config.clipped_multipliers),
         "fit_multiplier_range": list(config.fit_multiplier_range),
         "prior_pseudo_sales": config.prior_pseudo_sales,
-        "tier_typical_monthly_reach": dict(config.tier_typical_monthly_reach),
+        "reach_follower_elasticity": config.reach_follower_elasticity,
+        "reach_ref_followers": config.reach_ref_followers,
+        "reach_ref_views_per_follower": config.reach_ref_views_per_follower,
+        "tier_typical_monthly_reach": dict(priors.TIER_TYPICAL_MONTHLY_REACH),
+        "tier_conversion_adjustment": dict(config.tier_conversion_adjustment),
         "interpolate_tiers": config.interpolate_tiers,
         "weeks_per_month": config.weeks_per_month,
         "calls_per_hour": config.calls_per_hour,
@@ -522,6 +661,15 @@ def build_report(
     budget = profile.constraints.hours_per_week * config.weeks_per_month
     signals = audience_signals(profile, config)
     prior_only = profile.past_sales is None
+    spread = fit_spread(
+        [sim.product.fit_score for sim in sims],
+        [sim.fit.raw for sim in sims],
+        [sim.fit.shrunk for sim in sims],
+        config,
+    )
+    warnings = list(profile.warnings)
+    model_warnings = [w for w in (spread["warning"], spread["experience_warning"]) if w]
+    warnings.extend(model_warnings)
     report: Dict[str, Any] = {
         "model_version": priors.MODEL_VERSION,
         "seed": seed,
@@ -529,6 +677,7 @@ def build_report(
         "horizon_days": config.fan_days,
         "ranking_metric": config.ranking_metric,
         "ranking_near_tie": config.ranking_near_tie if config.ranking_metric == "p_sale" else None,
+        "budget_binds": config.budget_binds,
         "ranking_tie_break": "ev within the near-tie band, then ev_per_hour"
         if config.ranking_metric == "p_sale"
         else "ev_per_hour",
@@ -553,6 +702,7 @@ def build_report(
         "conversion_basis": "prior_only" if prior_only else "prior_and_own_sales",
         "conversion_note": PRIOR_ONLY_NOTE if prior_only else OWN_SALES_NOTE,
         "signals": signals,
+        "warm_network": warm_summary(profile, config),
         "factors": profile.factors,
         "sources": dict(profile.sources),
         "missing_fields": profile.missing_fields,
@@ -562,7 +712,9 @@ def build_report(
         "pairs": [_pair_dict(p, budget) for p in pairs[:MAX_PAIRS_IN_REPORT]],
         "assumptions": _assumptions(config),
         "caveats": list(priors.CAVEATS),
-        "warnings": list(profile.warnings),
+        "warnings": warnings,
+        "model_warnings": model_warnings,
+        "fit_spread": spread,
     }
     report["summary"] = format_summary(report)
     return report
@@ -666,8 +818,9 @@ def format_summary(report: Dict[str, Any]) -> str:
         ),
         "First %d days, %s draws per product, seed %s"
         % (report["horizon_days"], "{:,}".format(report["n_draws"]), report["seed"]),
-        "Ranked by %s; %s"
+        "Ranked by %s%s; %s"
         % (
+            "fit to the hours budget, then " if report.get("budget_binds") else "",
             RANKING_LABELS[report["ranking_metric"]],
             "within %g points the higher expected revenue goes first"
             % (100 * report["ranking_near_tie"])
@@ -679,6 +832,19 @@ def format_summary(report: Dict[str, Any]) -> str:
         lines.append(report["reach_note"])
     if report.get("conversion_basis") == "prior_only":
         lines.append(report["conversion_note"])
+    warm = report.get("warm_network")
+    if warm and warm["applied"]:
+        lines.append(
+            "Warm network: %.0f%% of reach know you personally (conversion x%.3f); direct outreach to %d "
+            "contacts adds about %.1f expected sales per product (assumed %g%%)."
+            % (
+                100 * warm["known_personally_share"],
+                warm["conversion_multiplier"],
+                warm["reachable_contacts"],
+                warm["outreach_expected_sales_per_product"],
+                100 * warm["outreach_purchase_rate"],
+            )
+        )
     lines.append("")
     for ticket in report["tickets"]:
         revenue = ticket["revenue"]
@@ -788,7 +954,7 @@ def format_summary(report: Dict[str, Any]) -> str:
         lines.extend("  - " + path for path in report["missing_fields"])
         lines.append("")
     if report.get("warnings"):
-        lines.append("PROFILE WARNINGS")
+        lines.append("WARNINGS")
         lines.extend("  - " + warning for warning in report["warnings"])
         lines.append("")
     lines.append("CAVEATS")

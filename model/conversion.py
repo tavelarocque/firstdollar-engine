@@ -39,13 +39,8 @@ def tier_label(tier: str) -> str:
 
 
 def tier_base_conversion(tier: str, config: ModelConfig) -> float:
-    """Conversion at a tier midpoint, at the $67 anchor price with neutral fit.
-
-    Implied sales per month (tier revenue / 67) divided by the assumed typical
-    monthly reach for the tier. ``base_conversion`` interpolates between these.
-    """
-    sales_per_month = config.tier_monthly_revenue[tier] / config.overall_avg_per_sale
-    return sales_per_month / config.tier_typical_monthly_reach[tier]
+    """Conversion at a tier midpoint, at the $67 anchor price with neutral fit."""
+    return float(base_conversion(10 ** config.tier_log10_midpoints[tier], config))
 
 
 def _by_followers(followers: ArrayLike, values: Dict[str, float], config: ModelConfig) -> ArrayLike:
@@ -72,19 +67,41 @@ def revenue_anchor(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
     return _by_followers(followers, config.tier_monthly_revenue, config)
 
 
+def typical_views_per_post(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
+    """Typical views per post: V_ref x (followers / F_ref) ^ b, with no cap.
+
+    V_ref = F_ref x the views per follower at F_ref. The slope b is from
+    YouNiverse (see priors.py). Views per follower fall smoothly as
+    followers ^ (b - 1) at every size.
+    """
+    followers = np.maximum(np.asarray(followers, dtype=float), 1.0)
+    ref = config.reach_ref_followers
+    return ref * config.reach_ref_views_per_follower * (followers / ref) ** config.reach_follower_elasticity
+
+
 def typical_reach(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
-    """Assumed typical 30-day reach, interpolated to this follower count."""
-    return _by_followers(followers, config.tier_typical_monthly_reach, config)
+    """Typical 30-day reach: typical views per post x the default promotions and overlap.
+
+    The defaults, not the run's settings: a run that plans more promotions
+    gets more reach than the typical creator the conversion is calibrated on.
+    """
+    return typical_views_per_post(followers, config) * priors.PLANNED_PROMOTIONS * priors.OVERLAP_DISCOUNT
+
+
+def conversion_adjustment(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
+    """The tuned calibration adjustment, interpolated to this follower count."""
+    return _by_followers(followers, config.tier_conversion_adjustment, config)
 
 
 def base_conversion(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
     """Conversion prior at the $67 anchor with neutral fit, for a follower count.
 
-    Implied sales per month (revenue anchor / 67) divided by typical reach.
-    Smooth in followers: no jump when an account crosses a tier boundary.
+    Implied sales per month (revenue anchor / 67) divided by typical reach,
+    times the calibration adjustment. Smooth in followers: no jump when an
+    account crosses a tier boundary.
     """
     sales_per_month = revenue_anchor(followers, config) / config.overall_avg_per_sale
-    return sales_per_month / typical_reach(followers, config)
+    return sales_per_month / typical_reach(followers, config) * conversion_adjustment(followers, config)
 
 
 def raw_price_factor(price: ArrayLike, config: ModelConfig) -> ArrayLike:
@@ -253,6 +270,7 @@ def prior_mean_conversion(
     format_multiplier: ArrayLike = 1.0,
     segment_factor: ArrayLike = 1.0,
     purchasing_power_factor: ArrayLike = 1.0,
+    warm_network_factor: ArrayLike = 1.0,
 ) -> ArrayLike:
     """Prior mean conversion per viewer of the promotion posts.
 
@@ -267,6 +285,7 @@ def prior_mean_conversion(
         "format": np.asarray(format_multiplier, dtype=float),
         "segment": np.asarray(segment_factor, dtype=float),
         "purchasing_power": np.asarray(purchasing_power_factor, dtype=float),
+        "warm_network": np.asarray(warm_network_factor, dtype=float),
     }
     mean = np.asarray(tier_base, dtype=float) * clip_adjustment(factors, config)
     for value in factors.values():
@@ -325,6 +344,7 @@ class ConversionPosterior:
     revenue_anchor: float
     typical_reach: float
     base_conversion: float
+    conversion_adjustment: float
     price_factor: float
     price_factor_unclipped: float
     fit_factor: float
@@ -341,6 +361,7 @@ class ConversionPosterior:
     own_sales: float
     weight_on_own_data: float
     purchasing_power_factor: float = 1.0
+    warm_network_factor: float = 1.0
 
     @property
     def mean(self) -> float:
@@ -357,6 +378,7 @@ def conversion_posterior(
     product_type: Optional[str] = None,
     segment_factor: float = 1.0,
     purchasing_power_factor: float = 1.0,
+    warm_network_factor: float = 1.0,
 ) -> ConversionPosterior:
     """Build the Beta posterior over conversion for one product.
 
@@ -378,6 +400,7 @@ def conversion_posterior(
         "format": format_factor(product_type, config),
         "segment": float(segment_factor),
         "purchasing_power": float(purchasing_power_factor),
+        "warm_network": float(warm_network_factor),
     }
     stacked = 1.0
     for name in config.clipped_multipliers:
@@ -385,7 +408,14 @@ def conversion_posterior(
     clip = float(clip_adjustment(factors, config))
     p0 = float(
         prior_mean_conversion(
-            base, price, fit_score, config, factors["format"], segment_factor, purchasing_power_factor
+            base,
+            price,
+            fit_score,
+            config,
+            factors["format"],
+            segment_factor,
+            purchasing_power_factor,
+            warm_network_factor,
         )
     )
     pseudo_sales = float(config.prior_pseudo_sales)
@@ -399,6 +429,7 @@ def conversion_posterior(
         tier=tier,
         revenue_anchor=float(revenue_anchor(followers, config)),
         typical_reach=float(typical_reach(followers, config)),
+        conversion_adjustment=float(conversion_adjustment(followers, config)),
         base_conversion=base,
         price_factor=p_factor,
         price_factor_unclipped=float(raw_price_factor(price, config)),
@@ -416,4 +447,5 @@ def conversion_posterior(
         own_sales=own_sales,
         weight_on_own_data=shrinkage_weight(own_viewers, m),
         purchasing_power_factor=float(purchasing_power_factor),
+        warm_network_factor=float(warm_network_factor),
     )

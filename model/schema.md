@@ -1,6 +1,11 @@
 # Profile schema
 
-The model reads one JSON file per creator. It is produced by the onboarding interview and the audience upload. Examples: `examples/tiny_account.json` (runs as is), `examples/tiny_account_close.json` (the same account with a near tie at the top) and `examples/tave_real.json` (placeholders to fill in).
+The model reads one JSON file per creator. It is produced by the onboarding interview and the audience upload. Examples:
+
+- `examples/marcus_banker_bb.json`: the main demo persona. Fictional demo persona. Numbers are invented, anchored to Stan State of the Creator Economy 2026 tier data.
+- `examples/tiny_account.json`: a small fictional account, runs as is.
+- `examples/tiny_account_close.json`: the same fictional account with a near tie at the top.
+- `examples/tave_real.json`: a placeholder template. It refuses to run until it is filled in.
 
 Only platform aggregates go in the audience block. No data about individual followers.
 
@@ -12,7 +17,10 @@ Legend: **required** means the model refuses to run without it and tells you wha
 |---|---|---|---|
 | `schema_version` | integer | optional | Currently 2. Version 2 adds per-post data, growth, country mix, `factors` and `sources`. Version 1 profiles load unchanged. |
 | `creator` | object | display | `handle`, `name`. Copied into the output. |
-| `experiences` | list | display | See below. |
+| `experiences` | list | display | Free-text roles for display. See below. The structured track record that the model uses is `experience`. |
+| `experience` | list | optional | Structured track record. See below. Moves each product's fit score. |
+| `warm_network` | object or null | optional | People who know the creator. See below. |
+| `as_of` | string or number | optional | The date (`2026-12-05`) or year the profile describes. Tenure and recency are counted to it. Defaults to the current year. |
 | `skills` | list | display | See below. |
 | `story` | object | display | See below. |
 | `interests` | list of strings | display | Niche and serious hobbies. |
@@ -20,7 +28,9 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | `audience` | object | **required** | See below. |
 | `past_sales` | object or null | optional | See below. |
 | `candidate_products` | list | **required** | At least one. See below. |
-| `factors` | object or null | display | Reserved for the interview factor scores, each with a quote behind it. Carried through to the output untouched. Leave as `null` until they are scored. |
+| `fictional`, `note` | boolean, string | display | Mark an invented persona. `note` is a one-line label to show wherever the profile is shown. |
+| `interview` | object | optional | The interview answers, one string per question (for example `life_story`, `work`, `skills`). Used to check that every factor quote is verbatim. |
+| `factors` | object or null | display | The person factor sheet: 8 scores from 0 to 1, each with a quote. See below. Carried through to the output untouched. Leave as `null` until they are scored. |
 | `sources` | object | optional | Where each value came from, keyed by field path. See below. |
 
 ## experiences[]
@@ -31,6 +41,32 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | `field` | string | Industry or domain. |
 | `years` | number | Years in the role. |
 | `evidence_quote` | string | Verbatim quote from the interview. |
+
+## experience[]
+
+One entry per job, sport or long practice. Consecutive or overlapping entries with the same `topic` (a gap of up to 1 year still chains) are merged into one career before scoring: tenure is the union of their years (overlaps once, gaps not counted), the job zone is the latest role's, verification is the best level, and outcomes with a count and the same text add up. Relevance is the best judgement among the merged roles. Each career is scored for each product as E = R x S x f(t) x D(a) x V x O, and the entries are combined as 1 - exp(-sum of E). The formulas, sources and assumptions are in `priors.py`.
+
+| Field | Type | Status | Notes |
+|---|---|---|---|
+| `title` | string | **required** | Unique within the profile. Products refer to it by this title. |
+| `topic` | string | optional | The field. Entries with the same topic that follow on from each other are one career. |
+| `start_year` | number | **required** | Year the role started. |
+| `end_year` | number or null | optional | Null means current. Sets tenure t and the years since the role ended a. |
+| `job_zone` | integer 1 to 5 | optional | O*NET Job Zone. Default 3. Seniority S = 0.6 + 0.1 x (job_zone - 1). |
+| `verification` | string | optional | `claimed` (default), `linked` or `verified`. Sets V (0.85, 0.92, 1.0) and how noisy the entry is as evidence (sd 0.10, 0.06, 0.03). |
+| `outcomes` | list | optional | Quantified achievements. Each item is a string (counts as one) or `{"text": "deals closed", "count": 6}` (counts as six). n is the total count; O = min(1.4, 1 + 0.2 x ln(1 + n)). |
+| `notes` | string | display | Anything else. |
+
+## warm_network
+
+| Field | Type | Status | Notes |
+|---|---|---|---|
+| `known_personally_share` | number 0 to 1 | **required** if present | Share of the launch's reach who know the creator personally. Conversion is multiplied by (1 - share) + share x 1.25 (warm buyers convert at 1.25x cold ones: extrapolated from Schmitt, Skiera and Van den Bulte 2011 and Trusov, Bucklin and Pauwels 2009). |
+| `reachable_contacts` | whole number | **required** if present | People the creator can message directly. Adds contacts x 2% expected sales per product (an assumption) as a separate direct outreach channel. |
+| `source` | string | optional | Default `interview`. |
+| `notes` | string | display | Who the contacts are. |
+
+This is the hook for the future vouch/trust feature.
 
 ## skills[]
 
@@ -75,6 +111,8 @@ Legend: **required** means the model refuses to run without it and tells you wha
 
 All shares are fractions: 29.1% is `0.291`.
 
+Note on reach: The per-viewer conversion rate is now calibrated at realistic reach: typical views per post follow the YouNiverse slope (0.71) with 1.0 views per follower at 31,623 followers. Reach above that typical level still scales revenue linearly. A sublinear term for viral views from non-followers, who likely convert worse, is still open. So a profile whose views per follower are far above the typical curve gets revenue that scales one for one with those views.
+
 ## audience.posts[]
 
 Aggregate counts for one post, as the creator's own dashboard shows them.
@@ -97,6 +135,32 @@ A post is usable for the reach fit if it is not sponsored, has views above 0 and
 | `days` | number, above 0 | **required** | Length of the window, for example 7, 30 or 90. |
 | `net_followers` | number | optional | Net change in followers over the window. |
 | `gross_follows` | number, 0 or more | optional | New follows before unfollows. Retention = `net_followers` / `gross_follows`. |
+
+## factors
+
+The person factor sheet. An object with these 8 keys: `expertise_depth`, `credibility`, `transformation_strength`, `reach`, `audience_purchasing_power`, `niche_specificity`, `demand_pull`, `teaching_ability_and_capacity`. Each value is an object:
+
+| Field | Type | Notes |
+|---|---|---|
+| `mean` | number 0 to 1 | The score. |
+| `sd` | number | Its uncertainty, for the error bar. |
+| `source` | string | `judged` (scored from the interview), `computed` (from the analytics) or `judged_and_computed`. |
+| `basis` | string | One line on why the score is what it is. |
+| `quotes` | list of strings | Verbatim quotes from the interview. At least one. |
+| `insufficient_evidence` | boolean | True when the evidence is thin. |
+
+```json
+"factors": {
+  "credibility": {
+    "mean": 0.65, "sd": 0.15, "source": "judged",
+    "basis": "Claims come with countable outcomes. None is verified by a third party yet.",
+    "quotes": ["Four years in IB, closed six deals."],
+    "insufficient_evidence": false
+  }
+}
+```
+
+The model warns about a factor with no quote, a score outside 0 to 1, a missing or unknown factor name, and, when the profile carries `interview`, a quote that does not appear word for word in the answers. The interview scores of `expertise_depth` and `credibility` are used as evidence in the experience step, next to the experience entries. The other factors are not used in the maths yet.
 
 ## sources
 
@@ -130,6 +194,8 @@ Leave as `null` (or all fields null) if the creator has never sold anything. `{"
 | `thesis` | string | display | Why this person, why this buyer. |
 | `fit_score` | number 0 to 1, or object, or list | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. Three accepted forms, see below. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |
+| `topic` | string | display | What the product is about. |
+| `experience_relevance` | list | optional | How relevant each experience entry is to this product. Each item: `experience` (an entry's `title`), `level` (`same` 1.0, `adjacent` 0.6 or `unrelated` 0.2) and `reason` (one line). An entry with no judgement counts as `unrelated`, with a warning. |
 
 ### fit_score forms
 
@@ -138,7 +204,7 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | Form | Example | Meaning |
 |---|---|---|
 | number | `0.7` | Mean 0.7, default sd 0.1. |
-| object | `{"mean": 0.7, "sd": 0.15}` | Mean and sd given. `sd` is optional (default 0.1); `"sd": 0` means certain. |
+| object | `{"mean": 0.7, "sd": 0.15}` | Mean and sd given. `sd` is optional (default 0.1); `"sd": 0` means certain. An optional `"source"` label such as `"judged"` is carried to the ticket as `fit_basis`. |
 | list | `[0.6, 0.7, 0.8, 0.7, 0.7]` | Samples from repeated LLM scoring: their mean and sample sd are used. A single sample gets the default sd. |
 
 ## Minimal valid profile
@@ -160,11 +226,14 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | Field | Notes |
 |---|---|
 | `model_version`, `seed`, `n_draws`, `horizon_days` | Run metadata. The seed is always recorded, so any run can be repeated. |
-| `ranking_metric`, `ranking_near_tie`, `ranking_tie_break`, `rank_basis` | How tickets are ordered: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`. Under `p_sale`, products within `ranking_near_tie` (0.02 = 2 points) of the leader are ordered by expected revenue. Remaining ties go to revenue per creator-hour. Ranks come from the selection run. |
+| `ranking_metric`, `ranking_near_tie`, `budget_binds`, `ranking_tie_break`, `rank_basis` | How tickets are ordered. With `budget_binds` (default true), products that fit the hours budget come first, over-budget products after them, infeasible products last. Inside each group: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`. Under `p_sale`, products within `ranking_near_tie` (0.02 = 2 points) of the leader are ordered by expected revenue. Remaining ties go to revenue per creator-hour. Ranks come from the selection run. |
 | `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. `audience.views_source` is `profile` or `posts`. |
 | `reach_source`, `reach_note` | Where reach came from: `posts` (lognormal fit to the creator's own organic posts), `profile` (average views per post) or `tier` (typical reach for the follower count). The note is one sentence for display. |
 | `conversion_basis`, `conversion_note` | `prior_only` when there is no sales history, with a note that says conversion is prior-only until the first launch. Otherwise `prior_and_own_sales`. |
 | `signals` | Read from the creator's own platform data, see below. |
+| `warm_network` | `known_personally_share`, `reachable_contacts`, `source`, `applied`, `conversion_multiplier`, `warm_conversion_multiplier`, `outreach_purchase_rate`, `outreach_expected_sales_per_product`, `note`. Null without a warm network. |
+| `fit_spread` | Standard deviation of fit scores across products as `judged`, `after_experience` and `after_shrinkage`, with `threshold` (0.05). `warning` is set when the final spread is below it: "Judged fit scores are too uncertain to separate products much; ranking is driven mainly by format, price, segment and budget." `experience_warning` is set when the experience step itself flattened the products (`collapsed`). |
+| `model_warnings` | Warnings about the run itself (the fit spread ones). They are also in `warnings`. |
 | `factors`, `sources`, `missing_fields` | `factors` and `sources` as given in the profile; `missing_fields` lists the paths marked `"missing"`. |
 | `tickets` | Trade tickets, best first by the ranking metric. Infeasible products are last. |
 | `winners_curse` | Winner's curse check: `winner`, `metric`, `selection_estimate`, `resimulated_estimate`, `change`, `relative_change`, `expected_revenue` (`selection`, `resimulated`, `change`), `resimulated` (names), `reference`. Null if the correction is off. |
@@ -180,7 +249,8 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | Field | Notes |
 |---|---|
 | `rank`, `name`, `type`, `target_segment`, `segment_share`, `thesis` | Identity. |
-| `fit_score`, `fit_sd`, `fit_source` | Fit as given: mean, sd, and how the profile gave it (`number`, `mean_sd` or `samples`). |
+| `fit_after_experience`, `experience` | The fit score after the experience step, and its detail: `applied`, `score` (E for this product), `sd`, `format_loading`, `expertise` and `credibility` (`mean`, `sd`), `factor` (their average), `fit_before`, `fit_after`, `multiplier`, `careers[]` (what the score is built from) and `entries[]` (each entry scored on its own, for transparency, with `counted_in` naming its career). Each item has every component: `title`, `roles`, `relevance_level`, `relevance_reason`, `relevance`, `seniority`, `tenure_years`, `tenure`, `years_since`, `recency`, `verification_level`, `verification`, `sd`, `outcomes`, `outcome_count`, `outcome`, `score`. Null without experience entries. |
+| `fit_score`, `fit_sd`, `fit_source`, `fit_basis` | Fit as given: mean, sd, how the profile gave it (`number`, `mean_sd` or `samples`), and the optional `source` label of an object-form fit, for example `judged`. |
 | `fit_shrinkage` | What the model used after shrinkage: `shrunk`, `sd_after`, `target`, `target_source`, `weight_on_score` (k), `tau`, `tau_floored`. |
 | `feasible` | False for meetings when calls are off or there are no hours. |
 | `price`, `price_source` | `stan_type_average` or `profile`. |
@@ -188,11 +258,12 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `selection_run` | For re-simulated tickets, the figures from the run that ranked them (same keys as the headline figures). Otherwise null. |
 | `revenue` | `mean`, `median`, `p10`, `p90`, `std` of 30-day revenue in dollars. |
 | `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. The chance of a sale integrates the Poisson step exactly, so it is steadier than counting draws. |
-| `creator_hours`, `revenue_per_creator_hour`, `within_time_budget` | Time cost. |
+| `outreach_expected_sales` | Expected sales from direct outreach to the warm network's contacts, included in the revenue figures. 0 without a warm network or for an infeasible product. |
+| `creator_hours`, `revenue_per_creator_hour`, `within_time_budget`, `budget_flag` | Time cost. `budget_flag` is `"over budget: needs X hrs, you have Y"` for a product whose hours exceed the 30-day budget, else null. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
 | `reach` | `centre` (viewers of the promotion posts), `effective_centre` (inside the target segment), `sigma`, `source`, `source_note`, `p10`, `p50`, `p90`. |
-| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach` (typical views per post from the power-law curve x 6 x 0.6), `conversion_adjustment` (the tuned calibration factor), `base_conversion` (all at the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `warm_network_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
 | `drivers` | Waterfall from the base rate to the final rate, see below. |
 | `key_risk`, `notes` | Plain sentences. |
 | `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
@@ -205,9 +276,9 @@ Made to render as a waterfall. `base_rate` times every step's `value` equals `fi
 |---|---|
 | `unit` | Purchases per viewer of the promotion posts. |
 | `base_rate`, `base_reason` | The rate implied by Stan's figures for this follower count, and where it comes from. |
-| `steps[]` | In order: `price`, `fit`, `fit_shrinkage`, `format`, `segment`, `purchasing_power`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
+| `steps[]` | In order: `price`, `fit`, `experience`, `fit_shrinkage`, `format`, `segment`, `purchasing_power`, `warm_network`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
 | `final_rate` | The conversion rate the simulation is centred on (the posterior mean). |
-| `clipped` | True if the stack of fit x format x segment x purchasing power hit the 0.33 to 3.0 band. |
+| `clipped` | True if the stack of fit x format x segment x purchasing power x warm network hit the 0.33 to 3.0 band. |
 
 ## signals
 

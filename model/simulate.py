@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -37,9 +37,11 @@ from .conversion import (
     segment_multiplier,
     shrink_fits,
 )
+from .experience import ProductExperience, experience_adjusted, product_experience
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
 from .signals import purchasing_power_factor, resolve_reach
+from .warm import outreach_expected_sales, warm_conversion_factor
 
 PERCENTILES = (10.0, 50.0, 90.0)
 
@@ -133,8 +135,21 @@ class ProductSimulation:
     hours: np.ndarray
     uncapped_sales: np.ndarray
     p_sale: float = 0.0
+    experience: Optional[ProductExperience] = None
+    hours_budget: Optional[float] = None
+    outreach_expected_sales: float = 0.0
     fan_chart: Dict[str, List[float]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+
+    @property
+    def mean_hours(self) -> float:
+        """Expected creator-hours over the launch window."""
+        return float(self.hours.mean())
+
+    @property
+    def within_budget(self) -> bool:
+        """True if the expected creator-hours fit the hours budget (or there is none)."""
+        return self.hours_budget is None or self.mean_hours <= self.hours_budget + 1e-9
 
     @property
     def revenue_per_hour_draws(self) -> np.ndarray:
@@ -195,9 +210,14 @@ def simulate_product(
     share_used, share_multiplier = segment_multiplier(
         profile.segment_share(product.target_segment), config
     )
-    shrinkage = shrink_fits(profile.candidates, config).get(product.name)
-    if shrinkage is None or shrinkage.raw != product.fit_score:
-        shrinkage = shrink_fits([product], config)[product.name]
+    # Experience moves the fit score first; the one fit shrinkage runs after.
+    adjusted, detail = experience_adjusted(profile, config)
+    experience = detail.get(product.name)
+    if experience is None or experience.fit_before != product.fit_score:
+        experience = product_experience(profile, product, config)
+        shrinkage = shrink_fits([replace(product, fit_score=experience.fit_after)], config)[product.name]
+    else:
+        shrinkage = shrink_fits(adjusted, config)[product.name]
     posterior = conversion_posterior(
         profile.audience.followers,
         price,
@@ -207,7 +227,9 @@ def simulate_product(
         product_type=product.type,
         segment_factor=share_multiplier,
         purchasing_power_factor=purchasing_power_factor(profile.audience, config),
+        warm_network_factor=warm_conversion_factor(profile, config),
     )
+    outreach = outreach_expected_sales(profile, config)
     fit_sd = shrinkage.sd_after
     reach_model = resolve_reach(profile.audience, config)
     centre, sigma = reach_model.centre, reach_model.sigma
@@ -244,6 +266,7 @@ def simulate_product(
             posterior.format_factor,
             posterior.segment_factor,
             posterior.purchasing_power_factor,
+            posterior.warm_network_factor,
         )
         alpha, beta = beta_parameters(prior_draws, posterior.own_viewers, posterior.own_sales, config)
         beta = np.broadcast_to(np.asarray(beta, dtype=float), (n,))
@@ -251,9 +274,11 @@ def simulate_product(
         gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(beta)
         conversion = gamma_a / (gamma_a + gamma_b)
         rng = stream(seed, run, "sales", key)
-        expected_sales = reach * conversion
+        # Sales from the promotion posts, plus the direct outreach channel
+        # (contacts messaged personally, see warm.py).
+        expected_sales = reach * conversion + outreach
         # Chance of a first sale, with the Poisson step integrated exactly:
-        # P(sales >= 1 | reach, conversion) = 1 - exp(-reach x conversion).
+        # P(sales >= 1 | reach, conversion) = 1 - exp(-expected sales).
         # Less noisy than counting draws, and the capacity cap cannot change it.
         p_sale = float(1.0 - np.mean(np.exp(-expected_sales)))
         daily = rng.poisson(expected_sales[:, None] * weights[None, :])
@@ -293,6 +318,9 @@ def simulate_product(
         p_sale=p_sale,
         fan_chart=_fan_chart(cumulative * price),
         notes=notes,
+        experience=experience,
+        hours_budget=float(profile.constraints.hours_per_week * config.weeks_per_month),
+        outreach_expected_sales=outreach if feasible else 0.0,
     )
 
 
@@ -311,29 +339,12 @@ def metric_value(sim: ProductSimulation, metric: str) -> float:
     )
 
 
-def rank_simulations(
-    sims: List[ProductSimulation], config: ModelConfig = DEFAULT_CONFIG
-) -> List[ProductSimulation]:
-    """Order simulations by the configured ranking metric, best first.
-
-    For the default metric (chance of a first sale) there is a near-tie guard:
-    take the best remaining product, group with it every product whose chance
-    is within ``ranking_near_tie`` (2 points) of it, and order that group by
-    expected revenue. Then repeat with what is left. So a small edge in the
-    chance of a sale cannot outrank a much larger expected revenue.
-
-    Remaining ties are broken by expected revenue per creator-hour. Infeasible
-    products always go last.
-    """
+def _rank_by_metric(sims: List[ProductSimulation], config: ModelConfig) -> List[ProductSimulation]:
+    """Order one group of feasible products by the ranking metric, best first."""
     metric = config.ranking_metric
-    feasible = [sim for sim in sims if sim.feasible]
-    infeasible = sorted((sim for sim in sims if not sim.feasible), key=lambda s: s.product.name)
-
     if metric != "p_sale":
-        feasible.sort(key=lambda s: (-metric_value(s, metric), -s.revenue_per_hour, s.product.name))
-        return feasible + infeasible
-
-    remaining = sorted(feasible, key=lambda s: (-s.p_sale, -s.revenue_per_hour, s.product.name))
+        return sorted(sims, key=lambda s: (-metric_value(s, metric), -s.revenue_per_hour, s.product.name))
+    remaining = sorted(sims, key=lambda s: (-s.p_sale, -s.revenue_per_hour, s.product.name))
     ranked: List[ProductSimulation] = []
     while remaining:
         threshold = remaining[0].p_sale - config.ranking_near_tie
@@ -341,7 +352,38 @@ def rank_simulations(
         remaining = [s for s in remaining if s.p_sale < threshold]
         group.sort(key=lambda s: (-s.expected_revenue, -s.revenue_per_hour, s.product.name))
         ranked.extend(group)
-    return ranked + infeasible
+    return ranked
+
+
+def rank_simulations(
+    sims: List[ProductSimulation], config: ModelConfig = DEFAULT_CONFIG
+) -> List[ProductSimulation]:
+    """Order simulations by the configured ranking metric, best first.
+
+    Lexicographic. First, products that fit the hours budget (when
+    ``config.budget_binds``), then products that are over it, then infeasible
+    products. Inside each group the metric decides.
+
+    For the default metric (chance of a first sale) there is a near-tie guard:
+    take the best remaining product, group with it every product whose chance
+    is within ``ranking_near_tie`` (2 points) of it, and order that group by
+    expected revenue. Then repeat with what is left. So a small edge in the
+    chance of a sale cannot outrank a much larger expected revenue.
+
+    Remaining ties are broken by expected revenue per creator-hour.
+    """
+    if config.ranking_metric not in RANKING_METRICS:
+        raise ValueError(
+            "unknown ranking metric %r: use one of %s"
+            % (config.ranking_metric, ", ".join(RANKING_METRICS))
+        )
+    feasible = [sim for sim in sims if sim.feasible]
+    infeasible = sorted((sim for sim in sims if not sim.feasible), key=lambda s: s.product.name)
+    if not config.budget_binds:
+        return _rank_by_metric(feasible, config) + infeasible
+    fits = [sim for sim in feasible if sim.within_budget]
+    over = [sim for sim in feasible if not sim.within_budget]
+    return _rank_by_metric(fits, config) + _rank_by_metric(over, config) + infeasible
 
 
 def resimulate_winners(

@@ -91,7 +91,7 @@ def test_default_sd_applies_to_a_bare_number_and_shows_on_the_ticket():
 
 def test_fit_is_sampled_in_every_draw_and_widens_the_outcome():
     def run(sd):
-        profile = with_fit({"mean": 0.5, "sd": sd}, followers=20_000, avg_views=6_000, std_views=1_500)
+        profile = with_fit({"mean": 0.5, "sd": sd}, followers=20_000, avg_views=30_000, std_views=7_500)
         return simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=6)
 
     certain, unsure = run(0.0), run(0.25)

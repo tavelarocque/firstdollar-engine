@@ -18,6 +18,18 @@ from . import priors
 
 PRODUCT_TYPES = tuple(priors.STAN_AVG_PER_SALE.keys())
 
+# The person factor sheet (docs/SPEC.md). Each is scored 0 to 1 with a quote.
+FACTOR_NAMES = (
+    "expertise_depth",
+    "credibility",
+    "transformation_strength",
+    "reach",
+    "audience_purchasing_power",
+    "niche_specificity",
+    "demand_pull",
+    "teaching_ability_and_capacity",
+)
+
 
 class ProfileError(ValueError):
     """Raised when a profile cannot be used by the model.
@@ -118,13 +130,65 @@ class PastSales:
     avg_price: Optional[float] = None
 
 
+VERIFICATION_LEVELS = tuple(priors.VERIFICATION_WEIGHT.keys())
+RELEVANCE_LEVELS = tuple(priors.EXPERIENCE_RELEVANCE.keys())
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One quantified achievement.
+
+    A plain string counts as one outcome. ``{"text": "deals closed", "count": 6}``
+    counts as six; ``counted`` records that the count was given explicitly.
+    """
+
+    text: str
+    count: float = 1.0
+    counted: bool = False
+
+    def __str__(self) -> str:
+        return "%g %s" % (self.count, self.text) if self.counted else self.text
+
+
+@dataclass(frozen=True)
+class ExperienceEntry:
+    """One entry of the person's track record (a job, a sport, a practice).
+
+    ``end_year`` None means the role is current. ``job_zone`` is the O*NET Job
+    Zone, 1 to 5. ``outcomes`` are quantified achievements, one string each.
+    """
+
+    title: str
+    start_year: float
+    end_year: Optional[float] = None
+    topic: str = ""
+    job_zone: int = 3
+    verification: str = "claimed"
+    outcomes: Tuple[Outcome, ...] = ()
+    notes: str = ""
+
+    @property
+    def outcome_count(self) -> float:
+        """n, the number of quantified outcomes: the sum of their counts."""
+        return float(sum(outcome.count for outcome in self.outcomes))
+
+
+@dataclass(frozen=True)
+class RelevanceJudgement:
+    """How relevant one experience entry is to one product, with the reason."""
+
+    level: str
+    reason: str = ""
+
+
 @dataclass(frozen=True)
 class CandidateProduct:
     """One candidate product (a "trade") proposed by the interview.
 
     ``fit_score`` is the mean fit. ``fit_sd`` is its standard deviation, or
     None to use the model default. ``fit_source`` records how the profile gave
-    it: "number", "mean_sd" or "samples".
+    it: "number", "mean_sd" or "samples". ``fit_basis`` is the optional
+    ``source`` label of an object-form fit, for example "judged".
     """
 
     name: str
@@ -135,6 +199,24 @@ class CandidateProduct:
     price: Optional[float] = None
     fit_sd: Optional[float] = None
     fit_source: str = "number"
+    fit_basis: Optional[str] = None
+    topic: str = ""
+    experience_relevance: Dict[str, RelevanceJudgement] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class WarmNetwork:
+    """People who know the creator: the warm share of reach and direct contacts.
+
+    ``known_personally_share`` is the share of the launch's reach who know the
+    creator personally (0 to 1). ``reachable_contacts`` is how many people the
+    creator can message directly. ``source`` says where the numbers came from.
+    """
+
+    known_personally_share: float = 0.0
+    reachable_contacts: int = 0
+    source: str = "interview"
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -150,6 +232,9 @@ class Profile:
     raw: Dict[str, Any] = field(default_factory=dict)
     factors: Any = None
     sources: Dict[str, str] = field(default_factory=dict)
+    experience: List[ExperienceEntry] = field(default_factory=list)
+    as_of_year: Optional[float] = None
+    warm_network: Optional[WarmNetwork] = None
 
     @property
     def missing_fields(self) -> List[str]:
@@ -432,6 +517,129 @@ def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Opti
     )
 
 
+def _parse_outcomes(data: Any, path: str, problems: List[str]) -> Tuple[Outcome, ...]:
+    """Read outcomes given as strings or as {"text": ..., "count": ...} objects."""
+    if data is None:
+        return ()
+    message = path + '.outcomes must be a list of strings or {"text", "count"} objects'
+    if not isinstance(data, list):
+        problems.append(message)
+        return ()
+    outcomes: List[Outcome] = []
+    for item in data:
+        if isinstance(item, str):
+            if item.strip():
+                outcomes.append(Outcome(text=item.strip()))
+            continue
+        if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip():
+            count = item.get("count", 1)
+            if not _is_number(count) or count < 0:
+                problems.append("%s.outcomes count must be a number of 0 or more, got %r" % (path, count))
+                return ()
+            outcomes.append(Outcome(text=item["text"].strip(), count=float(count), counted="count" in item))
+            continue
+        problems.append(message)
+        return ()
+    return tuple(outcomes)
+
+
+def _parse_experience(data: Any, problems: List[str]) -> List[ExperienceEntry]:
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        problems.append("experience must be a list")
+        return []
+    entries: List[ExperienceEntry] = []
+    seen = set()
+    for i, item in enumerate(data):
+        path = "experience[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        before = len(problems)
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            problems.append(path + ".title is missing")
+        elif normalise_segment(title) in seen:
+            problems.append(path + ".title duplicates another entry: " + title.strip())
+        else:
+            seen.add(normalise_segment(title))
+        start = _number(item, "start_year", path, problems, minimum=1900, maximum=2200)
+        end = _number(item, "end_year", path, problems, required=False, minimum=1900, maximum=2200)
+        if start is not None and end is not None and end < start:
+            problems.append("%s.end_year (%g) is before start_year (%g)" % (path, end, start))
+        zone = _number(item, "job_zone", path, problems, required=False, minimum=1, maximum=5)
+        verification = item.get("verification") or "claimed"
+        if verification not in VERIFICATION_LEVELS:
+            problems.append(
+                "%s.verification must be one of %s, got %r" % (path, ", ".join(VERIFICATION_LEVELS), verification)
+            )
+        outcomes = _parse_outcomes(item.get("outcomes"), path, problems)
+        if len(problems) > before:
+            continue
+        entries.append(
+            ExperienceEntry(
+                title=title.strip(),
+                start_year=start,
+                end_year=end,
+                topic=str(item.get("topic") or ""),
+                job_zone=3 if zone is None else int(round(zone)),
+                verification=verification,
+                outcomes=outcomes,
+                notes=str(item.get("notes") or ""),
+            )
+        )
+    return entries
+
+
+def _parse_relevance(
+    data: Any, path: str, known_titles: Dict[str, str], problems: List[str], warnings: List[str]
+) -> Dict[str, RelevanceJudgement]:
+    """Read a product's judgements of how relevant each experience entry is."""
+    if data is None:
+        return {}
+    if not isinstance(data, list):
+        problems.append(path + ".experience_relevance must be a list")
+        return {}
+    judgements: Dict[str, RelevanceJudgement] = {}
+    for i, item in enumerate(data):
+        item_path = "%s.experience_relevance[%d]" % (path, i)
+        if not isinstance(item, dict) or not isinstance(item.get("experience"), str):
+            problems.append(item_path + " needs an experience title")
+            continue
+        level = item.get("level")
+        if level not in RELEVANCE_LEVELS:
+            problems.append("%s.level must be one of %s, got %r" % (item_path, ", ".join(RELEVANCE_LEVELS), level))
+            continue
+        key = normalise_segment(item["experience"])
+        if key not in known_titles:
+            warnings.append("%s names an experience entry that is not in the profile: %r" % (item_path, item["experience"]))
+            continue
+        judgements[key] = RelevanceJudgement(level=level, reason=str(item.get("reason") or ""))
+    return judgements
+
+
+def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        problems.append("warm_network must be an object or null")
+        return None
+    before = len(problems)
+    share = _number(data, "known_personally_share", "warm_network", problems, minimum=0, maximum=1)
+    contacts = _number(data, "reachable_contacts", "warm_network", problems, minimum=0)
+    if contacts is not None and contacts != int(contacts):
+        problems.append("warm_network.reachable_contacts must be a whole number, got %g" % contacts)
+    if len(problems) > before:
+        return None
+    return WarmNetwork(
+        known_personally_share=share,
+        reachable_contacts=int(contacts),
+        source=str(data.get("source") or "interview"),
+        notes=str(data.get("notes") or ""),
+    )
+
+
 def _parse_constraints(data: Any, problems: List[str]) -> Optional[Constraints]:
     if not isinstance(data, dict):
         problems.append("constraints is missing: it must be an object")
@@ -473,13 +681,18 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
 
 
 def _parse_candidates(
-    data: Any, audience: Optional[Audience], problems: List[str], warnings: List[str]
+    data: Any,
+    audience: Optional[Audience],
+    problems: List[str],
+    warnings: List[str],
+    experience: Optional[List[ExperienceEntry]] = None,
 ) -> List[CandidateProduct]:
     if not isinstance(data, list) or not data:
         problems.append("candidate_products must be a non-empty list")
         return []
     known_segments = {normalise_segment(s.name) for s in audience.segments} if audience else set()
     seen_names = set()
+    known_titles = {normalise_segment(entry.title): entry.title for entry in (experience or [])}
     candidates: List[CandidateProduct] = []
     for i, item in enumerate(data):
         path = "candidate_products[%d]" % i
@@ -502,6 +715,9 @@ def _parse_candidates(
                 % (path, ", ".join(PRODUCT_TYPES), item.get("type"))
             )
         fit, fit_sd, fit_source = _parse_fit(item.get("fit_score"), path, problems)
+        fit_basis = None
+        if isinstance(item.get("fit_score"), dict) and isinstance(item["fit_score"].get("source"), str):
+            fit_basis = item["fit_score"]["source"].strip() or None
         price = _number(
             item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True
         )
@@ -513,6 +729,15 @@ def _parse_candidates(
             warnings.append(
                 "%s.target_segment %r is not listed in audience.segments: share treated as neutral"
                 % (path, segment)
+            )
+        relevance = _parse_relevance(
+            item.get("experience_relevance"), path, known_titles, problems, warnings
+        )
+        unjudged = [title for key, title in known_titles.items() if key not in relevance]
+        if known_titles and unjudged:
+            warnings.append(
+                "%s has no relevance judgement for: %s (treated as %s)"
+                % (path, ", ".join(unjudged), priors.EXPERIENCE_RELEVANCE_DEFAULT)
             )
         if len(problems) > count_before:
             continue
@@ -526,6 +751,9 @@ def _parse_candidates(
                 price=price,
                 fit_sd=fit_sd,
                 fit_source=fit_source,
+                fit_basis=fit_basis,
+                topic=str(item.get("topic") or ""),
+                experience_relevance=relevance,
             )
         )
     return candidates
@@ -541,6 +769,43 @@ def _soft_checks(data: Dict[str, Any], warnings: List[str]) -> None:
             warnings.append("skills[%d].proficiency should be 1 to 5, got %r" % (i, level))
         if not skill.get("evidence_quote"):
             warnings.append("skills[%d] has no evidence_quote" % i)
+    _check_factors(data, warnings)
+
+
+def _check_factors(data: Dict[str, Any], warnings: List[str]) -> None:
+    """Soft checks on the factor sheet: scores in range, a quote behind each one.
+
+    When the profile carries the interview answers, every quote must appear in
+    them word for word. A quote that does not is reported, so nothing invented
+    can sit behind a score.
+    """
+    factors = data.get("factors")
+    if not isinstance(factors, dict):
+        return
+    interview = data.get("interview")
+    transcript = None
+    if isinstance(interview, dict):
+        transcript = " ".join(" ".join(str(v).split()) for v in interview.values() if isinstance(v, str))
+    for name in FACTOR_NAMES:
+        if name not in factors:
+            warnings.append("factors.%s is not scored" % name)
+    for name, value in factors.items():
+        if name not in FACTOR_NAMES:
+            warnings.append("factors.%s is not one of the 8 factors in the schema" % name)
+        if not isinstance(value, dict):
+            continue
+        mean = value.get("mean")
+        if not _is_number(mean) or not 0 <= mean <= 1:
+            warnings.append("factors.%s.mean should be a number from 0 to 1, got %r" % (name, mean))
+        quotes = value.get("quotes")
+        if not isinstance(quotes, list) or not quotes:
+            warnings.append("factors.%s has no supporting quote" % name)
+            continue
+        if transcript is None:
+            continue
+        for quote in quotes:
+            if " ".join(str(quote).split()) not in transcript:
+                warnings.append("factors.%s quote is not in the interview answers: %r" % (name, quote))
 
 
 def parse_profile(data: Dict[str, Any]) -> Profile:
@@ -555,7 +820,20 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
     audience = _parse_audience(data.get("audience"), problems, warnings)
     constraints = _parse_constraints(data.get("constraints"), problems)
     past_sales = _parse_past_sales(data.get("past_sales"), problems)
-    candidates = _parse_candidates(data.get("candidate_products"), audience, problems, warnings)
+    experience = _parse_experience(data.get("experience"), problems)
+    warm_network = _parse_warm_network(data.get("warm_network"), problems)
+    candidates = _parse_candidates(
+        data.get("candidate_products"), audience, problems, warnings, experience
+    )
+    as_of_year = None
+    if data.get("as_of") is not None:
+        when = parse_date(data["as_of"]) if isinstance(data["as_of"], str) else None
+        if when is not None:
+            as_of_year = float(when.year)
+        elif _is_number(data["as_of"]) and 1900 <= data["as_of"] <= 2200:
+            as_of_year = float(data["as_of"])
+        else:
+            problems.append("as_of must be a year or a date like 2026-12-05, got %r" % (data["as_of"],))
     _soft_checks(data, warnings)
     sources: Dict[str, str] = {}
     raw_sources = data.get("sources")
@@ -577,6 +855,9 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
         raw=data,
         factors=data.get("factors"),
         sources=sources,
+        experience=experience,
+        as_of_year=as_of_year,
+        warm_network=warm_network,
     )
 
 

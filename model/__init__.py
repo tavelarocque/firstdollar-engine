@@ -19,8 +19,9 @@ from .calibration import (
     calibrate,
     calibration_summary,
     format_calibration_table,
-    suggest_typical_reach,
+    suggest_conversion_adjustment,
 )
+from .experience import combine_evidence, experience_adjusted, product_experience
 from .conversion import ConversionPosterior, conversion_posterior, shrinkage_weight
 from .portfolio import PairResult, best_pair, evaluate_pair, kelly_time_split, rank_pairs, simulate_pair
 from .priors import DEFAULT_CONFIG, MODEL_VERSION, ModelConfig
@@ -46,14 +47,17 @@ __all__ = [
     "best_pair",
     "calibrate",
     "calibration_summary",
+    "combine_evidence",
     "conversion_posterior",
     "evaluate_pair",
+    "experience_adjusted",
     "fit_post_views",
     "format_calibration_table",
     "format_summary",
     "kelly_time_split",
     "load_profile",
     "parse_profile",
+    "product_experience",
     "purchasing_power",
     "rank_pairs",
     "resolve_reach",
@@ -62,5 +66,5 @@ __all__ = [
     "simulate_pair",
     "simulate_product",
     "simulate_profile",
-    "suggest_typical_reach",
+    "suggest_conversion_adjustment",
 ]

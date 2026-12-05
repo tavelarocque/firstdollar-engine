@@ -128,7 +128,7 @@ def test_shrinkage_is_a_visible_line_in_the_drivers_and_they_still_multiply_back
     for ticket in report["tickets"]:
         drivers = ticket["drivers"]
         steps = {step["key"]: step for step in drivers["steps"]}
-        assert list(steps)[1:3] == ["fit", "fit_shrinkage"]
+        assert list(steps)[1:4] == ["fit", "experience", "fit_shrinkage"]
         raw_factor = 0.5 + ticket["fit_score"]
         shrunk_factor = 0.5 + ticket["fit_shrinkage"]["shrunk"]
         assert steps["fit"]["value"] == pytest.approx(raw_factor)

@@ -27,6 +27,12 @@ python3 -m venv .venv
 
 `--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). `--reach-source auto|posts|profile|tier` picks where reach comes from. Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
 
+## Examples
+
+- `model/examples/marcus_banker_bb.json`: the main demo persona. Fictional demo persona. Numbers are invented, anchored to Stan State of the Creator Economy 2026 tier data.
+- `model/examples/tiny_account.json` and `tiny_account_close.json`: a small fictional account, and the same account with a near tie at the top.
+- `model/examples/tave_real.json`: a placeholder template that refuses to run until it is filled in.
+
 ## Use it as a library
 
 ```python
@@ -52,20 +58,22 @@ Revenue over the first 30 days is reach x conversion x price.
 
 1. **Reach** is lognormal with mean = average views per post x planned promotions (6) x overlap discount (0.6). Its spread comes from how much the person's own post views vary. When the profile lists at least 10 of the person's own organic posts, a lognormal fit to their views replaces the aggregate numbers, and the output says so. Sponsored posts and posts tagged `immature` are left out. `--reach-source tier` ignores the person's own views and uses the typical reach for the follower count, for comparison.
 2. **Segment**: effective reach = reach x target segment share x relevance factor (2.0). A product for half the audience is neutral, a product for a quarter gets half the reach, and the share is floored at 10% so niche products are discounted but never zeroed.
-3. **Conversion prior** comes from Stan's State of the Creator Economy 2026: average monthly revenue divided by the $67 average sale gives sales per month, and dividing by an assumed typical monthly reach gives purchases per viewer. Both are pinned at the tier midpoints and interpolated in log10(followers), so there is no cliff at 1K, 10K or 100K followers. The prior is then adjusted for price (higher price converts less), for the interview fit score, and for format demand (a multiplier derived from Stan's units sold by type).
-   - **Multiplier discipline**: the stack of fit x format x segment x purchasing power is clipped to 0.33 to 3.0, so no pile of optimistic inputs can more than triple the base rate. Every ticket carries a `drivers` waterfall: base rate, each multiplier with a one-line reason, final rate.
+3. **Conversion prior** comes from Stan's State of the Creator Economy 2026: average monthly revenue divided by the $67 average sale gives sales per month, and dividing by a typical monthly reach gives purchases per viewer. Typical views per post follow a power law in followers, 31,623 x (followers / 31,623) ^ 0.71, with the slope from 120,357 YouTube channels (YouNiverse, Ribeiro and West 2021) and 1.0 views per follower at 31,623 followers (an assumption); typical reach is that x 6 posts x 0.6 overlap, with no cap at the top. A per-tier adjustment, tuned so a synthetic population reproduces Stan's four tier figures, backs out the rest. Stan's figures and the adjustment are pinned at the tier midpoints and interpolated in log10(followers), so there is no cliff at 1K, 10K or 100K followers. The prior is then adjusted for price (higher price converts less), for the interview fit score, and for format demand (a multiplier derived from Stan's units sold by type).
+   - **Multiplier discipline**: the stack of fit x format x segment x purchasing power x warm network is clipped to 0.33 to 3.0, so no pile of optimistic inputs can more than triple the base rate. Every ticket carries a `drivers` waterfall: base rate, each multiplier with a one-line reason, final rate.
    - **Purchasing power**: if the profile gives the audience's country mix, conversion is multiplied by an index = sum of share x tier weight (tier 1 countries 1.0, unlisted or unknown 0.6, low 0.25). It sits inside the clipped stack and has its own driver line. The weights are assumptions with no source yet.
    - **Price clip**: the price multiplier is held inside 0.5 to 1.5, which is the range Stan's per-sale averages cover ($33 to $191). Below about $34 a cheaper price is not assumed to convert better, so underpricing cannot buy a higher chance of a sale.
+   - **Experience**: each entry of the person's track record is scored per product as relevance x seniority x tenure x recency x verification x outcomes, and the entries are combined into one score. Consecutive or overlapping entries with the same topic count as one career (years added up, overlaps once, latest role's job zone, best verification), so an analyst who became an associate has one 4-year career. Outcomes can carry a count (`{"text": "deals closed", "count": 6}`). That score and the interview scores for expertise and credibility are combined by precision weighting with a weak prior. The result moves the fit score up or down, by more for formats that lean on expertise (call and course 1.0, webinar and community 0.5, download 0.25: coarse tiers, not fitted). Every ticket has an Experience driver line. If the spread of fit scores across products after shrinkage is below 0.05, the output warns that the judged fits barely separate the products. Sources and assumptions are listed in `priors.py`.
    - **Fit shrinkage** (Smith and Winkler 2006): each fit score is pulled toward the mean fit of its format group (the mean of all the candidates when the group has fewer than 3) by k = tau^2 / (tau^2 + sd^2), where tau^2 is the spread of fit across candidates, floored at tau = 0.1. It shows as its own line in the drivers.
    - **Fit uncertainty**: the fit score can be a number, `{"mean", "sd"}` or a list of repeated LLM scores. Each draw samples the fit from a beta distribution with that mean and sd (default sd 0.1).
 4. **Shrinkage**: the prior is worth 5 pseudo-sales, which is m = 5 / prior conversion pseudo-viewers. If the person has sold before, the weight on their own data is n / (n + m). Sizing the prior in sales keeps it equally informative for small and large accounts.
 5. **Monte Carlo**: 10,000 draws per product of reach, conversion and Poisson sales. Meetings are capped at hours per week x 4.
-6. **Ranking**: by chance of at least one sale (the promise is getting from 0 to a first sale). Near-tie guard: products within 2 points of the leader are ordered by expected revenue, so a small edge in the chance of a sale cannot outrank a much larger payoff. Remaining ties go to expected revenue per creator-hour. One config switch changes the metric: `p_sale`, `ev`, `ev_per_hour` or `sharpe`. Expected value, median and the 10th to 90th percentile range stay on every ticket.
+6. **Ranking**: the hours budget binds first. Products whose creator-hours fit the 30-day budget are ranked ahead of all products that do not; over-budget products are ranked among themselves after them and flagged "over budget: needs X hrs, you have Y". Infeasible products are last. Inside each group, by chance of at least one sale (the promise is getting from 0 to a first sale). Near-tie guard: products within 2 points of the leader are ordered by expected revenue, so a small edge in the chance of a sale cannot outrank a much larger payoff. Remaining ties go to expected revenue per creator-hour. One config switch changes the metric: `p_sale`, `ev`, `ev_per_hour` or `sharpe`. Expected value, median and the 10th to 90th percentile range stay on every ticket.
 7. **Winner's curse correction** (Smith and Winkler 2006, "The Optimizer's Curse", Management Science 52(3)): the top 2 products are re-simulated on an independent random stream after ranking. Their tickets show the fresh figures and keep the selection-run figures under `selection_run`. This removes the selection bias that comes from simulation noise. It does not fix an input that is too generous, such as an inflated fit score.
 8. **Portfolio**: products aimed at the same segment share reach draws, so their revenues are correlated. Pairs are ranked by a Sharpe-like ratio and get a half-Kelly style time split. This part is a heuristic.
 9. **Fan chart**: cumulative revenue by day at the 10th, 50th and 90th percentile, with sales front-loaded.
-10. **Audience signals**, reported next to the tickets and not used in ranking: intent (shares and comments per view over the organic posts, with a 90-day half-life) and momentum (net followers over new follows per window). With no sales history the output states that conversion is prior-only until the first launch.
-11. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
+10. **Warm network**: if the profile gives the share of reach who know the person and how many contacts they can message, conversion is multiplied by (1 - share) + share x 1.25 (extrapolated from referral studies in a bank and on a social network site), and direct outreach adds contacts x 2% expected sales per product (an assumption). It has its own driver line and is the hook for the future vouch/trust feature.
+11. **Audience signals**, reported next to the tickets and not used in ranking: intent (shares and comments per view over the organic posts, with a 90-day half-life) and momentum (net followers over new follows per window). With no sales history the output states that conversion is prior-only until the first launch.
+12. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
 
 ```python
 from model import ThompsonSampler, conversion_posterior, DEFAULT_CONFIG
@@ -79,6 +87,10 @@ sampler.update(arm, views=400, clicks=12, purchases=2)
 state = sampler.to_dict()                           # store it, restore with ThompsonSampler.from_dict
 ```
 
+## Open issues
+
+- The per-viewer conversion rate is now calibrated at realistic reach: typical views per post follow the YouNiverse slope (0.71) with 1.0 views per follower at 31,623 followers. Reach above that typical level still scales revenue linearly. A sublinear term for viral views from non-followers, who likely convert worse, is still open.
+
 ## What is data and what is assumed
 
 Every number lives in [priors.py](priors.py). Stan's figures are marked STAN DATA. Everything we chose ourselves is marked ASSUMPTION and can be overridden per run through `ModelConfig`.
@@ -87,6 +99,6 @@ Stan's figures are platform means. They are right-skewed and selection-biased, s
 
 ## Calibration
 
-`python -m model calibrate` simulates synthetic creators in each follower tier and compares their mean monthly revenue with Stan's four tier figures (tolerance: within 10%). The typical-reach assumptions were tuned to make this table match, so it checks that the wiring is consistent. It does not show that the ranges are right for any one person; only real launches can do that.
+`python -m model calibrate` simulates synthetic creators in each follower tier (median views per post on the typical curve) and compares their mean monthly revenue with Stan's four tier figures (tolerance: within 10%). The per-tier conversion adjustment was tuned to make this table match, so it checks that the wiring is consistent. It does not show that the ranges are right for any one person; only real launches can do that.
 
-`python -m model calibrate --suggest` prints re-tuned reach values to paste into `priors.py` after changing an assumption.
+`python -m model calibrate --suggest` prints a re-tuned conversion adjustment to paste into `priors.py` after changing an assumption.

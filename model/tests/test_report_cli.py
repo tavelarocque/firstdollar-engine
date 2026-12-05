@@ -28,9 +28,13 @@ def test_report_is_sorted_by_chance_of_first_sale_and_json_serialisable():
     report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
     assert report["ranking_metric"] == "p_sale"
     assert report["ranking_near_tie"] == 0.02
-    chances = [selection(ticket)["p_at_least_one_sale"] for ticket in report["tickets"]]
-    assert all(a >= b - 0.02 for a, b in zip(chances, chances[1:])), "ordered, up to the near-tie band"
-    assert chances[0] >= max(chances) - 0.02
+    assert report["budget_binds"] is True
+    budget = [t["within_time_budget"] for t in report["tickets"]]
+    assert budget == sorted(budget, reverse=True), "products that fit the hours budget come first"
+    for group in (True, False):
+        chances = [selection(t)["p_at_least_one_sale"] for t in report["tickets"] if t["within_time_budget"] is group]
+        assert all(a >= b - 0.02 for a, b in zip(chances, chances[1:])), "ordered, up to the near-tie band"
+        assert not chances or chances[0] >= max(chances) - 0.02
     assert [ticket["rank"] for ticket in report["tickets"]] == [1, 2, 3, 4, 5]
     assert json.loads(json.dumps(report)) == report
     ticket = report["tickets"][0]
@@ -237,8 +241,9 @@ def test_cli_rank_by_flag(capsys):
     assert main(["run", str(EXAMPLES / "tiny_account.json"), "--seed", "42", "--rank-by", "ev", "--json"]) == 0
     document = json.loads(capsys.readouterr().out)
     assert document["ranking_metric"] == "ev"
-    means = [selection(t)["revenue"]["mean"] for t in document["tickets"]]
-    assert means == sorted(means, reverse=True)
+    for group in (True, False):
+        means = [selection(t)["revenue"]["mean"] for t in document["tickets"] if t["within_time_budget"] is group]
+        assert means == sorted(means, reverse=True), "by expected revenue inside each budget group"
 
 
 def product_of_drivers(drivers):
@@ -253,7 +258,7 @@ def test_every_ticket_has_drivers_that_multiply_back_to_the_final_rate():
     for ticket in report["tickets"]:
         drivers = ticket["drivers"]
         assert [step["key"] for step in drivers["steps"]] == [
-            "price", "fit", "fit_shrinkage", "format", "segment", "purchasing_power", "clip", "own_data",
+            "price", "fit", "experience", "fit_shrinkage", "format", "segment", "purchasing_power", "warm_network", "clip", "own_data",
         ]
         assert product_of_drivers(drivers) == pytest.approx(drivers["final_rate"], rel=1e-9)
         assert drivers["steps"][-1]["rate_after"] == pytest.approx(drivers["final_rate"], rel=1e-9)
@@ -297,7 +302,7 @@ def test_drivers_show_the_clip_when_it_binds():
     assert not tickets["Plain"]["drivers"]["clipped"]
     assert all(
         plain[key]["value"] == pytest.approx(1.0)
-        for key in ("fit", "fit_shrinkage", "format", "segment", "purchasing_power", "clip", "own_data")
+        for key in ("fit", "experience", "fit_shrinkage", "format", "segment", "purchasing_power", "warm_network", "clip", "own_data")
     )
     assert "No own sales data" in plain["own_data"]["reason"]
     for name in tickets:
@@ -326,7 +331,7 @@ def test_cli_json_prints_the_full_output_for_the_report_and_the_platform(capsys)
     for key in ("tickets", "best_pair", "pairs", "winners_curse", "calibration", "assumptions", "summary"):
         assert key in document
     for ticket in document["tickets"]:
-        assert len(ticket["drivers"]["steps"]) == 8
+        assert len(ticket["drivers"]["steps"]) == 10
         assert len(ticket["fan_chart"]["day"]) == len(ticket["fan_chart"]["p50"]) == 31
         assert {"mean", "median", "p10", "p90"} <= set(ticket["revenue"])
     assert set(document["best_pair"]) >= {"products", "revenue", "sharpe_like", "time_split"}
@@ -349,7 +354,37 @@ def test_calibration_summary_is_opt_in_for_library_calls():
 
 
 def test_close_call_example_is_a_near_tie_at_the_top():
-    report = run_model(load_profile(EXAMPLES / "tiny_account_close.json"), seed=42)
+    # The community needs 24 hours against a 20 hour budget, so with the budget
+    # binding it ranks after every product that fits. The near tie is about the
+    # metric alone, so this test switches the budget rule off.
+    report = run_model(load_profile(EXAMPLES / "tiny_account_close.json"), ModelConfig(budget_binds=False), seed=42)
     first, second = (selection(t)["p_at_least_one_sale"] for t in report["tickets"][:2])
     assert abs(first - second) < 0.01
     assert {t["name"] for t in report["tickets"][:2]} == {"Night Shift Money Reset", "Night Shift Circle"}
+
+
+@pytest.mark.parametrize("metric", ["p_sale", "ev", "ev_per_hour", "sharpe"])
+def test_a_40_hour_product_cannot_outrank_a_feasible_8_hour_product_on_a_16_hour_budget(metric):
+    from .helpers import make_profile, product
+
+    profile = make_profile(
+        hours_per_week=4,
+        avg_views=3_000,
+        products=[
+            product("Big course", ptype="course", fit=0.95, price=60),
+            product("Small guide", ptype="download", fit=0.2, price=90),
+        ],
+    )
+    config = ModelConfig(n_draws=4_000, ranking_metric=metric)
+    report = run_model(profile, config, seed=11)
+    assert report["hours_budget_30_days"] == 16
+    course, guide = (next(t for t in report["tickets"] if t["name"] == n) for n in ("Big course", "Small guide"))
+    assert course["creator_hours"] == 40 and guide["creator_hours"] == 8
+    assert [t["name"] for t in report["tickets"]] == ["Small guide", "Big course"]
+    assert course["within_time_budget"] is False and guide["within_time_budget"] is True
+    assert course["budget_flag"] == "over budget: needs 40 hrs, you have 16"
+    assert guide["budget_flag"] is None
+    assert "fit to the hours budget, then" in report["summary"]
+
+    unbound = run_model(profile, ModelConfig(n_draws=4_000, ranking_metric="p_sale", budget_binds=False), seed=11)
+    assert unbound["tickets"][0]["name"] == "Big course", "on the metric alone the course would win"
