@@ -172,8 +172,9 @@ def load_json_file(path, what):
         raise InputError("%s is not valid JSON (%s): %s" % (what, exc, path))
 
 
-def run_engine(profile_path, seed, python=None, ai_assisted=False):
-    """Shell out to the model engine and parse the JSON it prints."""
+def run_engine(profile_path, seed, python=None, ai_assisted=False, root=None):
+    """Shell out to the model engine and parse the JSON it prints. root: the folder holding the engine
+    package (default: this repository; a checkout of a committed engine works too)."""
     venv_python = os.path.join(REPO_ROOT, ".venv", "bin", "python")
     interpreter = python or (venv_python if os.path.exists(venv_python) else sys.executable)
     command = [interpreter, "-m", "model", "run", os.path.abspath(profile_path), "--json"]
@@ -183,7 +184,7 @@ def run_engine(profile_path, seed, python=None, ai_assisted=False):
         command.append("--ai-assisted")
     try:
         done = subprocess.run(
-            command, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            command, cwd=root or REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=300,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -1848,7 +1849,9 @@ def warm_rate_tile(report, profile, ticket):
     return 100.0 * sales[0] / warm["contacts"], warm["contacts"], sales[0]
 
 
-def render_drivers(report, profile=None):
+def render_drivers(report, profile=None, whatif=None, whatif_start=None):
+    """The Why this product screen. whatif: the What if data from what_if_runs, drawn beside the waterfall;
+    whatif_start: (hours, ai) to start the panel at other than the build's settings (for tests)."""
     ticket = pick_driver_ticket(report["tickets"])
     if ticket is None:
         return ""
@@ -1967,8 +1970,15 @@ def render_drivers(report, profile=None):
             '<div class="tile-label">Warm channel</div><div class="tile-value hi">%s</div>'
             '<div class="tile-unit">sales per 100 contacts</div></div>'
         ) % (fmt_sales(sales), fmt_int(contacts), fmt_rate_short(per100))
+    wi_open = wi_close = ""
+    if whatif:
+        start = whatif_start or (None, None)
+        wi_open = '<div class="why-grid"><div class="why-main">'
+        wi_close = '</div>%s</div>' % render_what_if(whatif, start[0], start[1])
+    changed = bool(whatif and whatif_start and (
+        _wi_num(whatif_start[0]) != whatif["default"]["h"] or bool(whatif_start[1]) != whatif["default"]["ai"]))
     return (
-        '<section class="block why">'
+        '<section class="block why%s">'
         '<div class="strip"><span>Why this product</span>'
         '<span>%s</span></div>'
         '<div class="why-top"><div class="why-head"><div class="why-title"><span class="rank">%s</span><h2>%s</h2>%s</div>'
@@ -1981,7 +1991,7 @@ def render_drivers(report, profile=None):
         '<div class="tile-unit">%s</div></div>%s'
         '<div class="why-unit"><span>engine unit: %s</span></div>'
         '</div></div>'
-        '<div class="table-wrap"><table class="drivers">'
+        '%s<div class="table-wrap"><table class="drivers">'
         '<thead><tr><th class="d-step">Step</th><th class="d-mult">Multiplier</th>'
         '<th class="d-bar">Waterfall<span class="wf-legend"><span class="wf-key up"></span>raises'
         '<span class="wf-key down"></span>lowers<span class="wf-key run"></span>running rate</span></th>'
@@ -1989,13 +1999,14 @@ def render_drivers(report, profile=None):
         '<tbody>%s</tbody></table></div>'
         '<div class="why-foot">%s'
         '<p class="check %s"><span class="tag tag-%s">%s</span><span class="check-text">%s</span></p></div>'
-        '</section>'
+        '%s</section>'
     ) % (
-        esc(hint), esc("#%s" % ticket.get("rank", 1)), esc(ticket.get("name", "")), clipped,
+        " wi-changed" if changed else "", esc(hint), esc("#%s" % ticket.get("rank", 1)), esc(ticket.get("name", "")), clipped,
         " &middot; ".join(f for f in facts if f),
         '<p class="thesis">%s</p>' % esc(thesis) if thesis else "",
         fmt_rate(base), unit_short, shown_final / base, fmt_rate(shown_final), unit_short, warm_html, esc(unit),
-        th_unit, "".join(body), render_stability(report, ticket), check_class, check_class, check_tag, check_text,
+        wi_open, th_unit, "".join(body), render_stability(report, ticket), check_class, check_class, check_tag, check_text,
+        wi_close,
     )
 
 
@@ -2842,6 +2853,199 @@ def render_surface(report):
 # --------------------------------------------------------------------------
 # Rendering: footer and page
 # --------------------------------------------------------------------------
+
+# ---------------------------------------------------------------- what if (hours per week, AI drafting)
+
+WHATIF_HOURS = tuple(range(1, 11))
+
+
+def wi_key(hours, ai):
+    return "%s|%d" % (_wi_num(hours), 1 if ai else 0)
+
+
+def _wi_num(value):
+    """Hours as the key and the label use them: 4, 2.5."""
+    return ("%.2f" % float(value)).rstrip("0").rstrip(".")
+
+
+def wi_compact(report):
+    """What the What if panel needs from one engine run: the ranked tickets and the stability of #1."""
+    stab = report.get("stability") if isinstance(report.get("stability"), dict) else {}
+    rows = []
+    for t in report.get("tickets") or []:
+        if not isinstance(t, dict):
+            continue
+        p = t.get("p_at_least_one_sale")
+        ev = dig(t, "revenue", "mean")
+        hours = t.get("creator_hours")
+        rows.append([t.get("name") or "", round(p, 4) if is_number(p) else 0.0, round(ev, 2) if is_number(ev) else 0.0,
+                     round(hours, 2) if is_number(hours) else 0.0, t.get("within_time_budget") is not False,
+                     t.get("feasible") is not False])
+    budget = report.get("hours_budget_30_days")
+    return {
+        "budget": round(budget, 2) if is_number(budget) else None,
+        "stab": stab.get("p_top_unchanged") if is_number(stab.get("p_top_unchanged")) else None,
+        "runs": stab.get("runs") if is_number(stab.get("runs")) else None,
+        "t": rows,
+    }
+
+
+def what_if_runs(report, profile, profile_path, seed, python, ai_default, engine_root=None):
+    """Run the engine for hours_per_week 1 to 10 (plus the profile's own value) with AI drafting off and on.
+
+    Same profile and seed otherwise. The build's own report fills the default position, so it shows
+    exactly the numbers of the rest of the page; the engine's run at the default is kept to check that.
+    """
+    import concurrent.futures
+    import tempfile
+    base_hours = dig(profile, "constraints", "hours_per_week")
+    if not is_number(base_hours):
+        raise InputError("--what-if needs constraints.hours_per_week in the profile")
+    hours = sorted(set(float(h) for h in WHATIF_HOURS) | {float(base_hours)})
+    jobs = [(h, ai) for ai in (False, True) for h in hours]
+    tmp = tempfile.mkdtemp(prefix="whatif_")
+
+    def one(job):
+        h, ai = job
+        changed = json.loads(json.dumps(profile))
+        changed["constraints"]["hours_per_week"] = h
+        path = os.path.join(tmp, "profile_%s_%d.json" % (_wi_num(h), ai))
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(changed, handle)
+        return job, wi_compact(run_engine(path, seed, python, ai, root=engine_root))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = dict(pool.map(one, jobs))
+    runs = {wi_key(h, ai): run for (h, ai), run in results.items()}
+    default_key = wi_key(base_hours, ai_default)
+    own = wi_compact(report)
+    agrees = runs.get(default_key) == own
+    runs[default_key] = own
+    return {
+        "hours": [_wi_num(h) for h in hours],
+        "default": {"h": _wi_num(base_hours), "ai": bool(ai_default)},
+        "seed": seed,
+        "agrees": agrees,
+        "runs": runs,
+    }
+
+
+def _wi_pct(p):
+    # Rounded as the page script rounds (floor of x + 0.5), so both print the same digits.
+    return "%.1f%%" % (math.floor(p * 1000 + 0.5) / 10.0)
+
+
+def _wi_money(v):
+    return "$" + "{:,}".format(int(math.floor(v + 0.5)))
+
+
+def _wi_h(v):
+    text = "%.1f" % (math.floor(v * 10 + 0.5) / 10.0)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _wi_join(names):
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def wi_explain(data, hours, ai):
+    """One line on what changed against the build's settings. The page script builds the same text."""
+    d = data["default"]
+    run, base = data["runs"][wi_key(hours, ai)], data["runs"][wi_key(d["h"], d["ai"])]
+    top = run["t"][0][0] if run["t"] else ""
+    if _wi_num(hours) == d["h"] and bool(ai) == d["ai"]:
+        return "Build settings: %s hour%s a week, AI drafting %s. %s is #1." % (
+            d["h"], "" if d["h"] == "1" else "s", "on" if d["ai"] else "off", top)
+    lead = "At %s hour%s a week" % (_wi_num(hours), "" if _wi_num(hours) == "1" else "s")
+    if bool(ai) != d["ai"]:
+        lead += " with AI drafting" if ai else " without AI drafting"
+
+    def fits(r):
+        return [row[0] for row in r["t"] if row[4] and row[5]]
+    now, before = fits(run), fits(base)
+    hours_of = {row[0]: row[3] for row in run["t"]}
+    lost = [n for n in before if n not in now]
+    gained = [n for n in now if n not in before]
+    clauses = []
+    if lost:
+        clauses.append(_wi_join(["%s (%s h)" % (n, _wi_h(hours_of.get(n, 0.0))) for n in lost]) +
+                       (" no longer fits" if len(lost) == 1 else " no longer fit"))
+    if gained:
+        clauses.append(_wi_join(["%s (%s h)" % (n, _wi_h(hours_of.get(n, 0.0))) for n in gained]) +
+                       (" now fits" if len(gained) == 1 else " now fit"))
+    if not lost and not gained:
+        clauses.append("the same products fit")
+    if not now:
+        clauses.append("nothing fits the %s h available" % _wi_h(run["budget"] or 0.0))
+    elif top != base["t"][0][0]:
+        clauses.append("%s moves to #1" % top)
+    else:
+        clauses.append("%s stays #1" % top)
+    return lead + ", " + "; ".join(clauses) + "."
+
+
+def wi_out_html(data, hours, ai):
+    """The part of the panel that changes: the explanation, the #1 card and the ranking.
+    The page script renders the same markup for the other settings."""
+    run = data["runs"][wi_key(hours, ai)]
+    rows = run["t"]
+    parts = ['<p class="wi-explain">%s</p>' % esc(wi_explain(data, hours, ai))]
+    if rows:
+        name, p, ev, hrs, within, feasible = rows[0]
+        fit = within and feasible
+        stab = ""
+        if is_number(run["stab"]):
+            stab = '<div class="wi-stab">#1 holds in <b>%s</b> of %s weight perturbations</div>' % (
+                _wi_pct(run["stab"]), "{:,}".format(int(run["runs"])) if is_number(run["runs"]) else "the")
+        parts.append(
+            '<div class="wi-top%s"><div class="wi-top-rank">#1</div><div class="wi-top-name">%s</div>'
+            '<div class="wi-top-nums"><div><span class="tile-label">P(first sale)</span><b class="num">%s</b></div>'
+            '<div><span class="tile-label">Expected 30d rev</span><b class="num">%s</b></div>'
+            '<div><span class="tile-label">Hours</span><b class="num">%s</b></div></div>%s</div>' % (
+                "" if fit else " wi-top-over", esc(name), _wi_pct(p), _wi_money(ev),
+                "%s h" % _wi_h(hrs) if fit else "needs %s h" % _wi_h(hrs), stab))
+    items = []
+    for i, (name, p, ev, hrs, within, feasible) in enumerate(rows):
+        if not feasible:
+            cls, hours_text, p_text, ev_text = " wi-ruled", "ruled out", "n/a", "n/a"
+        elif not within:
+            cls, hours_text, p_text, ev_text = " wi-over", '<span class="over">needs %s h</span>' % _wi_h(hrs), _wi_pct(p), _wi_money(ev)
+        else:
+            cls, hours_text, p_text, ev_text = "", "%s h" % _wi_h(hrs), _wi_pct(p), _wi_money(ev)
+        items.append(
+            '<li class="wi-row%s" data-name="%s"><span class="wi-rank">#%d</span><span class="wi-name">%s</span>'
+            '<span class="wi-p num">%s</span><span class="wi-ev num">%s</span><span class="wi-hrs hrs">%s</span></li>' % (
+                cls, esc(name), i + 1, esc(name), p_text, ev_text, hours_text))
+    budget = run["budget"]
+    parts.append(
+        '<div class="wi-listhead"><span>Ranking</span><span>%s</span></div><ol class="wi-list">%s</ol>' % (
+            "%s h available over 30 days" % _wi_h(budget) if is_number(budget) else "", "".join(items)))
+    return "".join(parts)
+
+
+def render_what_if(data, hours=None, ai=None):
+    """The What if panel. Starts at the build's settings unless hours and ai are given."""
+    d = data["default"]
+    hours = d["h"] if hours is None else _wi_num(hours)
+    ai = d["ai"] if ai is None else bool(ai)
+    index = data["hours"].index(hours)
+    changed = not (hours == d["h"] and ai == d["ai"])
+    return (
+        '<aside class="whatif" data-whatif="%s">'
+        '<div class="wi-head"><span>What if</span><button type="button" class="wi-reset"%s>Back to the build settings</button></div>'
+        '<div class="wi-controls">'
+        '<label class="wi-hours"><span class="wi-label">Hours per week <b class="wi-hval num">%s</b></span>'
+        '<input type="range" class="wi-slider" min="0" max="%d" step="1" value="%d" aria-valuetext="%s hours a week"></label>'
+        '<button type="button" class="wi-switch" role="switch" aria-checked="%s"><span class="wi-track"><span class="wi-knob"></span></span>'
+        '<span class="wi-switch-label">AI drafting</span></button></div>'
+        '<div class="wi-out" aria-live="polite">%s</div>'
+        '<p class="wi-note"%s>Everything on the left is for the build settings: %s hour%s a week, AI drafting %s.</p>'
+        '</aside>'
+    ) % (esc(json.dumps(data, separators=(",", ":"))), "" if changed else " hidden", hours, len(data["hours"]) - 1, index,
+         hours, "true" if ai else "false", wi_out_html(data, hours, ai), "" if changed else " hidden",
+         d["h"], "" if d["h"] == "1" else "s", "on" if d["ai"] else "off")
+
 
 # ---------------------------------------------------------------- after launch
 
@@ -3858,6 +4062,75 @@ table.opts{width:100%;border-collapse:collapse}
 .present .v-decision{font-size:1.15rem}
 .present .al-grid{margin-top:1.1rem}
 
+/* What if: hours per week and AI drafting, from precomputed engine runs */
+.why-grid{display:grid;grid-template-columns:minmax(0,1fr) 30rem;gap:1.2rem 2.4rem;align-items:start}
+.why-main,.why-top{min-width:0;transition:opacity .2s}
+.why.wi-changed .why-main,.why.wi-changed .why-top{opacity:.4}
+.whatif{border:1px solid var(--rule);background:var(--surface-2);padding:.8rem 1rem 1rem;min-width:0}
+.wi-head{display:flex;justify-content:space-between;align-items:center;gap:1rem;font-size:.74rem;font-weight:700;
+  letter-spacing:.09em;text-transform:uppercase;border-bottom:1px solid var(--rule-strong);padding-bottom:.35rem}
+.wi-reset{font:inherit;font-size:.72rem;font-weight:500;letter-spacing:0;text-transform:none;color:var(--text);
+  background:none;border:1px solid var(--axis);padding:.15rem .6rem;cursor:pointer}
+.wi-reset[hidden]{display:none}
+.wi-controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.8rem 1.6rem;margin-top:.8rem}
+.wi-hours{display:flex;flex-direction:column;gap:.3rem;flex:1 1 13rem;min-width:0}
+.wi-label{font-size:.85rem;color:var(--text-2)}
+.wi-label b{font-size:1.25rem;color:var(--text);margin-left:.35rem}
+.wi-slider{width:100%;margin:0;accent-color:var(--c1);height:1.4rem;cursor:pointer}
+.wi-switch{display:inline-flex;align-items:center;gap:.55rem;font:inherit;font-size:.9rem;color:var(--text);background:none;
+  border:0;padding:.2rem 0;cursor:pointer}
+.wi-track{position:relative;display:inline-block;width:2.6rem;height:1.4rem;border-radius:.7rem;background:var(--surface-3);
+  border:1px solid var(--axis);transition:background .2s}
+.wi-knob{position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--text-2);
+  transition:transform .2s,background .2s}
+.wi-switch[aria-checked="true"] .wi-track{background:var(--c1);border-color:var(--c1)}
+.wi-switch[aria-checked="true"] .wi-knob{transform:translateX(1.2rem);background:var(--surface)}
+.wi-switch:focus-visible,.wi-slider:focus-visible,.wi-reset:focus-visible{outline:2px solid var(--c1);outline-offset:3px}
+.wi-explain{margin:.8rem 0 0;font-size:.95rem;line-height:1.35;min-height:2.6em}
+.wi-top{margin-top:.7rem;padding:.6rem .8rem .65rem;background:var(--surface);border:1px solid var(--rule);
+  box-shadow:inset 3px 0 0 var(--c1)}
+.wi-top.wi-top-over{box-shadow:inset 3px 0 0 var(--warn)}
+.wi-top-rank{font-family:var(--mono);font-weight:700;font-size:.9rem;color:var(--text-2)}
+.wi-top-name{font-size:1.25rem;font-weight:700;line-height:1.2;margin-top:.1rem}
+.wi-top-nums{display:flex;flex-wrap:wrap;gap:.3rem 1.8rem;margin-top:.45rem}
+.wi-top-nums b{display:block;font-size:1.45rem;font-weight:700;margin-top:.05rem}
+.wi-stab{font-size:.8rem;color:var(--text-2);margin-top:.45rem}
+.wi-stab b{color:var(--text)}
+.wi-listhead{display:flex;justify-content:space-between;gap:1rem;margin-top:.9rem;font-size:.68rem;font-weight:600;
+  letter-spacing:.06em;text-transform:uppercase;color:var(--text-2);border-bottom:1px solid var(--axis);padding-bottom:.3rem}
+.wi-listhead span:last-child{letter-spacing:0;text-transform:none;font-weight:400}
+.wi-list{list-style:none;margin:0;padding:0}
+.wi-row{display:grid;grid-template-columns:2.2rem minmax(0,1fr) 4rem 3.6rem 5.4rem;gap:.5rem;align-items:center;
+  padding:.3rem 0;border-bottom:1px solid var(--rule);background:var(--surface-2)}
+.wi-rank{font-family:var(--mono);font-weight:700;font-size:.85rem}
+.wi-name{font-size:.88rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wi-p,.wi-ev{text-align:right;font-size:.9rem}
+.wi-row .wi-hrs{margin:0;text-align:right;white-space:nowrap}
+.wi-row.wi-ruled .wi-name,.wi-row.wi-ruled .num,.wi-row.wi-ruled .wi-rank{color:var(--text-3);font-weight:500}
+.wi-note{margin:.7rem 0 0;font-size:.78rem;color:var(--text-2)}
+.wi-note[hidden]{display:none}
+@media (prefers-reduced-motion: reduce){.why-main,.why-top,.wi-track,.wi-knob{transition:none}}
+/* On stage the panel sits beside the waterfall: the reasons (hover or click on the normal page) make room. */
+.present .why-grid{grid-template-columns:minmax(0,1fr) 33rem}
+.present .why-grid .drivers .d-why{display:none}
+.present .why-grid .drivers th,.present .why-grid .drivers td{padding-left:.45rem;padding-right:.45rem}
+.present .why-grid .drivers .d-bar{width:auto;min-width:6rem}
+.present .why-grid .drivers th .th-unit{display:none}
+.present .why-grid .drivers th.d-bar{white-space:normal}
+.present .why-grid .drivers td{padding-top:.14rem;padding-bottom:.14rem}
+.present .why-grid .why-foot .stab{font-size:.85rem}
+.present .whatif{padding:.6rem .9rem .75rem}
+.present .wi-controls{margin-top:.5rem}
+.present .wi-explain{margin-top:.55rem;font-size:.9rem}
+.present .wi-top{margin-top:.5rem;padding:.45rem .75rem .5rem}
+.present .wi-top-name{font-size:1.1rem}
+.present .wi-top-nums{margin-top:.3rem}
+.present .wi-top-nums b{font-size:1.25rem}
+.present .wi-stab{margin-top:.3rem}
+.present .wi-listhead{margin-top:.6rem}
+.present .wi-row{padding:.16rem 0}
+.present .wi-note{margin-top:.45rem}
+
 /* Present mode under 1800px wide: the 24px root floor holds the HTML text, and the charts go to one
    column so their SVG labels are drawn at least as large as on a 1920 screen. Screens may scroll. */
 @media (max-width:1799px){
@@ -3881,6 +4154,7 @@ table.opts{width:100%;border-collapse:collapse}
   .present .drivers td.d-why{min-width:9rem}
   .present .drivers tr.wf-final td.d-why{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .present .al-grid{grid-template-columns:minmax(0,1fr)}
+  .present .why-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:minmax(0,1fr) !important}
@@ -3889,6 +4163,7 @@ table.opts{width:100%;border-collapse:collapse}
   .caveats{grid-template-columns:minmax(0,1fr)}
   .surf-wrap{grid-template-columns:minmax(0,1fr)}
   .al-grid{grid-template-columns:minmax(0,1fr)}
+  .why-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media print{
   html,html.present{font-size:11px}
@@ -3938,6 +4213,96 @@ JS = r"""
     else if(key==='p')to=current()-1;
     if(to>=0&&to<screens.length)screens[to].scrollIntoView({block:'start'});
   }
+  // What if: precomputed engine runs, switched by the hours slider and the AI drafting switch.
+  // The markup matches wi_out_html in make_report.py string for string.
+  var wi=document.querySelector('.whatif');
+  if(wi){(function(){
+    var data=JSON.parse(wi.getAttribute('data-whatif'));
+    var slider=wi.querySelector('.wi-slider'),sw=wi.querySelector('.wi-switch'),out=wi.querySelector('.wi-out'),
+        hval=wi.querySelector('.wi-hval'),note=wi.querySelector('.wi-note'),reset=wi.querySelector('.wi-reset'),
+        why=wi.closest?wi.closest('.why'):null,dflt=data['default'];
+    function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#x27;');}
+    function commas(n){return String(n).replace(/\B(?=(\d{3})+(?!\d))/g,',');}
+    function pct(p){return (Math.floor(p*1000+0.5)/10).toFixed(1)+'%';}
+    function money(v){return '$'+commas(Math.floor(v+0.5));}
+    function hrs(v){var t=(Math.floor(v*10+0.5)/10).toFixed(1);return t.slice(-2)==='.0'?t.slice(0,-2):t;}
+    function key(h,ai){return h+'|'+(ai?1:0);}
+    function join(a){return a.length===1?a[0]:a.slice(0,-1).join(', ')+' and '+a[a.length-1];}
+    function fits(r){var o=[];r.t.forEach(function(x){if(x[4]&&x[5])o.push(x[0]);});return o;}
+    function explain(h,ai){
+      var run=data.runs[key(h,ai)],base=data.runs[key(dflt.h,dflt.ai)],top=run.t.length?run.t[0][0]:'';
+      if(h===dflt.h&&ai===dflt.ai)return 'Build settings: '+dflt.h+' hour'+(dflt.h==='1'?'':'s')+' a week, AI drafting '+
+        (dflt.ai?'on':'off')+'. '+top+' is #1.';
+      var lead='At '+h+' hour'+(h==='1'?'':'s')+' a week';
+      if(ai!==dflt.ai)lead+=ai?' with AI drafting':' without AI drafting';
+      var now=fits(run),before=fits(base),hoursOf={},lost=[],gained=[],clauses=[];
+      run.t.forEach(function(x){hoursOf[x[0]]=x[3];});
+      before.forEach(function(n){if(now.indexOf(n)<0)lost.push(n);});
+      now.forEach(function(n){if(before.indexOf(n)<0)gained.push(n);});
+      function named(a){return join(a.map(function(n){return n+' ('+hrs(hoursOf[n]||0)+' h)';}));}
+      if(lost.length)clauses.push(named(lost)+(lost.length===1?' no longer fits':' no longer fit'));
+      if(gained.length)clauses.push(named(gained)+(gained.length===1?' now fits':' now fit'));
+      if(!lost.length&&!gained.length)clauses.push('the same products fit');
+      if(!now.length)clauses.push('nothing fits the '+hrs(run.budget||0)+' h available');
+      else if(top!==base.t[0][0])clauses.push(top+' moves to #1');
+      else clauses.push(top+' stays #1');
+      return lead+', '+clauses.join('; ')+'.';
+    }
+    function render(h,ai){
+      var run=data.runs[key(h,ai)],rows=run.t,parts=['<p class="wi-explain">'+esc(explain(h,ai))+'</p>'];
+      if(rows.length){
+        var r=rows[0],fit=r[4]&&r[5],stab='';
+        if(typeof run.stab==='number')stab='<div class="wi-stab">#1 holds in <b>'+pct(run.stab)+'</b> of '+
+          (typeof run.runs==='number'?commas(Math.floor(run.runs)):'the')+' weight perturbations</div>';
+        parts.push('<div class="wi-top'+(fit?'':' wi-top-over')+'"><div class="wi-top-rank">#1</div><div class="wi-top-name">'+
+          esc(r[0])+'</div><div class="wi-top-nums"><div><span class="tile-label">P(first sale)</span><b class="num">'+pct(r[1])+
+          '</b></div><div><span class="tile-label">Expected 30d rev</span><b class="num">'+money(r[2])+
+          '</b></div><div><span class="tile-label">Hours</span><b class="num">'+(fit?hrs(r[3])+' h':'needs '+hrs(r[3])+' h')+
+          '</b></div></div>'+stab+'</div>');
+      }
+      var items=rows.map(function(x,i){
+        var cls='',ht=hrs(x[3])+' h',pt=pct(x[1]),et=money(x[2]);
+        if(!x[5]){cls=' wi-ruled';ht='ruled out';pt='n/a';et='n/a';}
+        else if(!x[4]){cls=' wi-over';ht='<span class="over">needs '+hrs(x[3])+' h</span>';}
+        return '<li class="wi-row'+cls+'" data-name="'+esc(x[0])+'"><span class="wi-rank">#'+(i+1)+'</span><span class="wi-name">'+
+          esc(x[0])+'</span><span class="wi-p num">'+pt+'</span><span class="wi-ev num">'+et+'</span><span class="wi-hrs hrs">'+ht+'</span></li>';
+      });
+      parts.push('<div class="wi-listhead"><span>Ranking</span><span>'+(typeof run.budget==='number'?hrs(run.budget)+
+        ' h available over 30 days':'')+'</span></div><ol class="wi-list">'+items.join('')+'</ol>');
+      return parts.join('');
+    }
+    function still(){return window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;}
+    function update(animate){
+      var h=data.hours[+slider.value],ai=sw.getAttribute('aria-checked')==='true',before={};
+      Array.prototype.forEach.call(out.querySelectorAll('.wi-row'),function(r){
+        before[r.getAttribute('data-name')]=r.getBoundingClientRect().top;});
+      out.innerHTML=render(h,ai);
+      hval.textContent=h;
+      slider.setAttribute('aria-valuetext',h+(h==='1'?' hour':' hours')+' a week');
+      var changed=!(h===dflt.h&&ai===dflt.ai);
+      note.hidden=!changed;reset.hidden=!changed;
+      if(why)why.classList.toggle('wi-changed',changed);
+      if(!animate||still())return;
+      // FLIP: each row starts where it was and slides to its new place.
+      Array.prototype.forEach.call(out.querySelectorAll('.wi-row'),function(r){
+        var was=before[r.getAttribute('data-name')];
+        if(was===undefined)return;
+        var dy=was-r.getBoundingClientRect().top;
+        if(!dy)return;
+        r.style.transition='none';r.style.transform='translateY('+dy+'px)';
+        void r.offsetHeight;
+        r.style.transition='transform .35s ease';r.style.transform='';
+      });
+    }
+    slider.addEventListener('input',function(){update(true);});
+    sw.addEventListener('click',function(){
+      sw.setAttribute('aria-checked',sw.getAttribute('aria-checked')==='true'?'false':'true');update(true);});
+    reset.addEventListener('click',function(){
+      slider.value=String(data.hours.indexOf(dflt.h));sw.setAttribute('aria-checked',dflt.ai?'true':'false');
+      update(true);slider.focus();});
+    wi.wiRender=render;wi.wiUpdate=update;
+  })();}
   Array.prototype.forEach.call(document.querySelectorAll('.drivers tr.wf-step,.drivers tr.wf-total'),function(row){
     row.addEventListener('click',function(){row.classList.toggle('open');});
   });
@@ -4315,7 +4680,8 @@ JS = r"""
 THEMES = ("dark", "light")
 
 
-def render_page(report, profile=None, charts=2, free_y=False, title=None, present=False, rows=None, theme=None):
+def render_page(report, profile=None, charts=2, free_y=False, title=None, present=False, rows=None, theme=None,
+                whatif=None, whatif_start=None):
     """Return the full HTML document as a string. theme is dark or light (default: dark when presenting)."""
     if theme not in THEMES:
         theme = "dark" if present else "light"
@@ -4333,7 +4699,7 @@ def render_page(report, profile=None, charts=2, free_y=False, title=None, presen
         render_header(report, profile, niche) + render_asset(report, profile, present),
         render_factors(factors),
         render_table(report, charted_names, profile, rows),
-        render_drivers(report, profile),
+        render_drivers(report, profile, whatif, whatif_start),
         render_surface(report),
         render_charts(report, charted, free_y) if charts > 0 else "",
         render_referral(report),
@@ -4375,6 +4741,12 @@ def build_parser():
     parser.add_argument("--title", default=None, help="browser tab title")
     parser.add_argument("--theme", choices=THEMES, default=None,
                         help="colour theme (default: dark with --present, light otherwise); press t to switch")
+    parser.add_argument("--what-if", action="store_true",
+                        help="add a What if panel to Why this product: runs the engine 20 more times at build time "
+                             "(hours per week 1 to 10, AI drafting off and on) and embeds the results")
+    parser.add_argument("--engine-root", default=None,
+                        help="folder that holds the engine package (default: this repository), for example a "
+                             "checkout of a committed engine")
     return parser
 
 
@@ -4385,7 +4757,7 @@ def main(argv=None):
         return 2
     try:
         if args.run:
-            report = run_engine(args.run, args.seed, args.python, args.ai_assisted)
+            report = run_engine(args.run, args.seed, args.python, args.ai_assisted, root=args.engine_root)
             profile_path = args.profile or args.run
         else:
             report = load_json_file(args.report, "report JSON")
@@ -4393,8 +4765,21 @@ def main(argv=None):
         profile = load_json_file(profile_path, "profile JSON") if profile_path else None
         if profile is not None and not isinstance(profile, dict):
             raise InputError("the profile JSON must be an object at the top level")
+        whatif = None
+        if args.what_if:
+            engine_profile_path = args.run or args.profile
+            if not engine_profile_path:
+                raise InputError("--what-if needs the profile: use --run PROFILE.json, or --profile with a saved report")
+            engine_profile = profile if engine_profile_path == profile_path else load_json_file(engine_profile_path, "profile JSON")
+            seed = args.seed if args.run else report.get("seed", args.seed)
+            ai = args.ai_assisted if args.run else any(
+                dig(t, "hours", "ai_assisted") is True for t in report["tickets"] if isinstance(t, dict))
+            whatif = what_if_runs(report, engine_profile, engine_profile_path, seed, args.python, ai, args.engine_root)
+            if not whatif["agrees"]:
+                print("note: the engine's run at the build settings differs from the report; the What if panel "
+                      "shows the report's own numbers there.", file=sys.stderr)
         page = render_page(report, profile, charts=args.charts, free_y=args.free_y, title=args.title,
-                           present=args.present, rows=args.top, theme=args.theme)
+                           present=args.present, rows=args.top, theme=args.theme, whatif=whatif)
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2

@@ -67,6 +67,8 @@ open model_report/report.html
 | `--charts N` | 2 | How many fan charts to draw (the first N feasible tickets). |
 | `--free-y` | off | Give each fan chart its own dollar scale. By default they share one scale so the charts can be compared by eye. |
 | `--title TEXT` | `Tear sheet: HANDLE` | Browser tab title. |
+| `--what-if` | off | Run the engine 20 more times at build time (hours per week 1 to 10, AI drafting off and on, same seed and profile otherwise) and add the What if panel to "Why this product". Needs `--run`, or a saved file with `--profile`. |
+| `--engine-root DIR` | the repo root | Folder the engine is run from with `--run` and `--what-if`, for example an exported commit, when the working tree's `model/` is mid-edit. |
 | `--theme dark\|light` | dark with `--present`, light otherwise | Colour theme. Press `t` on the page to switch. Print is always light. |
 
 Exit code 0 on success, 2 on bad input (missing file, invalid JSON, a profile passed where the engine output was expected, or an engine failure).
@@ -129,6 +131,7 @@ Every piece below is drawn only when its data is in the input. A missing piece l
    - **Stability line.** When the engine sends a `stability` block, one line under the table: "#1 holds in 94% of 1,000 weight perturbations; most sensitive to: format demand weight", with the mean Kendall tau in small type. Below 80% it gets a warning mark. Left out when the block is missing or has no share.
    - The check line under the table multiplies the base rate by every multiplier, on the unrounded values, and compares the result with the engine's final rate and with each running rate. It says "check passed" or, with a cross, what did not match.
    - The section is left out when the top ticket has no `drivers` block.
+   - **What if** (only with `--what-if`). A panel beside the waterfall with a slider for hours per week (1 to 10, starting at the profile's value) and an "AI drafting" switch (starting at the setting the build used). See "What if".
 6. **Price and reach.** P(first sale) for the #1 product over a grid of prices and reach levels, everything else held fixed, from the engine's `surface` block. Only P(first sale) is drawn: the block's expected revenue grid is not read.
    - **3D surface** (the default view): a wireframe mesh projected by the script, with faces shaded by height on the sequential blue ramp, the floor and back walls gridded, price and reach axes on the two near edges and a "P(first sale)" axis from 0% to 100%. Drag to rotate; the tilt is clamped so the view never turns upside down or flat. "Reset view" goes back to the default angle. The arrow keys also rotate it. Hover for the price, reach and P(first sale) at the nearest grid point.
    - **You are here.** A dot with a dashed drop to the floor at the product's own price and 1x reach. Its label is a solid pill (surface fill, 1px border, text colour) reading "You are here" over "$39, 1x reach, 88%", joined to the dot by a short leader. The pill is placed off the mesh: at every redraw it takes the free spot nearest the dot that clears the box (floor, walls and surface) and the axis labels by 10 units, so it never covers cells or gridlines, at any angle and in both themes; the view box keeps a free column on the right for this. In the heatmap the pill sits in a band above the cells, over the dot's column. The dot's height, its label and the figures beside the chart are the ticket's own (`tickets[0].p_at_least_one_sale` and `revenue.mean`), not the grid's.
@@ -239,6 +242,21 @@ These also work, so an earlier or simpler file still renders:
 - Error bar: `low` and `high` (also `lo`/`hi`, `p10`/`p90`, `min`/`max`), a two item list under `range`, `ci`, `interval` or `error_bar`, or a plus or minus amount under `error`, `err`, `spread`, `std`, `sd`. A stated range wins over a plus or minus amount, which wins over the range of the samples.
 - Quotes: `quotes`, `evidence_quotes`, `evidence_quote`, `quote` or `evidence`, as one string or a list.
 - A value that carries no score is skipped. Scores are clamped to 0 to 1.
+
+## What if
+
+Built with `--what-if`, for example:
+
+```
+python3 model_report/make_report.py --run model/examples/marcus_banker_bb.json --seed 42 --present --ai-assisted --what-if
+```
+
+- **Build time.** The engine runs once per setting: hours per week 1 to 10 (plus the profile's own value if it is not a whole number in that range), each with AI drafting off and on, 20 runs for Marcus, same seed and the same profile otherwise. Only what the panel needs is embedded per run: ranked product names, P(first sale), expected revenue, creator hours, the within-budget flag and the stability share. The page makes no network calls and the result is the same every time.
+- **Default.** The panel opens at the build settings and shows exactly the numbers of the main page, because that position uses the main run itself. For Marcus (4 h a week, AI on) that is The 4-Hour Banker Program at 88.2%, $580, and "#1 holds in 89.9% of 1,000 weight perturbations". If the engine's own run at those settings differs from the main run, the script prints a note.
+- **Controls.** The slider and the switch are native, labelled and reachable with Tab: arrow keys, Home and End move the slider, Space or Enter flips the switch. "Back to the build settings" appears once something has changed.
+- **On change.** The ranking reorders with a short slide (no animation when the system asks for reduced motion), the #1 card updates, products over the hours budget show "needs X h", and one line explains the change, for example "At 2 hours a week without AI drafting, The 4-Hour Banker Program (12 h) no longer fits; 45-Minute Family Meal Prep system moves to #1." The result area is announced to screen readers.
+- **Left side.** The title, rate tiles and waterfall always describe the build settings. While the panel shows other settings they are dimmed, and a note under the panel says so.
+- **On stage.** The panel sits to the right of the waterfall; to make room, the waterfall's Reason column is hidden in presentation mode (click a row for the reason on the normal page). Under 1800 px wide in presentation mode, and under 1100 px on the normal page, the panel goes under the waterfall. At 1920 by 1080 the screen ends at about 1061 px at both 4 h and 2 h.
 
 ## On stage
 
