@@ -747,6 +747,11 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
     return PastSales(count=count, viewers=viewers, avg_price=avg_price)
 
 
+def unset_segment_warning(index: int) -> str:
+    """The profile warning for a candidate with no target_segment (the report drops it for infeasible ones)."""
+    return "candidate_products[%d].target_segment is not set: segment share treated as neutral" % index
+
+
 def _parse_candidates(
     data: Any,
     audience: Optional[Audience],
@@ -791,7 +796,7 @@ def _parse_candidates(
         segment = item.get("target_segment")
         if not isinstance(segment, str) or not segment.strip():
             segment = "all"
-            warnings.append(path + ".target_segment is not set: segment share treated as neutral")
+            warnings.append(unset_segment_warning(i))
         elif known_segments and normalise_segment(segment) not in known_segments | set(ALL_SEGMENT_NAMES):
             warnings.append(
                 "%s.target_segment %r is not listed in audience.segments: share treated as neutral"

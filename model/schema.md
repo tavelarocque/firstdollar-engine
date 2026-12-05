@@ -191,7 +191,7 @@ Leave as `null` (or all fields null) if the creator has never sold anything. `{"
 |---|---|---|---|
 | `name` | string | **required** | Must be unique within the profile. |
 | `type` | string | **required** | One of `download`, `course`, `meeting`, `membership`, `webinar`, `community`. Common synonyms are accepted (for example `1:1 call`, `digital download`, `workshop`). |
-| `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. `all segments` (or `all`, `everyone`) means the whole audience and is neutral (segment factor 1.0): the base rate already describes the whole audience at average relevance. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised. |
+| `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. `all segments` (or `all`, `everyone`) means the whole audience and is neutral (segment factor 1.0): the base rate already describes the whole audience at average relevance. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised; a missing segment raises no warning on a product that is infeasible anyway (a call when calls are off or no hours are left for them). |
 | `thesis` | string | display | Why this person, why this buyer. |
 | `fit_score` | number 0 to 1, or object, or list | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. Three accepted forms, see below. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |

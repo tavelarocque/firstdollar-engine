@@ -13,7 +13,7 @@ from .conversion import creator_sigma, creator_sigma_warm, fit_factor, revenue_a
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
-from .profile import Profile, is_all_segments
+from .profile import Profile, is_all_segments, unset_segment_warning
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
 from .launch import launch_timeline, sanity_band, sanity_flag
@@ -782,7 +782,10 @@ def build_report(
         [sim.fit.shrunk for sim in sims],
         config,
     )
-    warnings = list(profile.warnings)
+    # A missing segment cannot matter for a product that cannot sell (a call when calls are off).
+    infeasible = {sim.product.name for sim in sims if not sim.feasible}
+    moot = {unset_segment_warning(i) for i, c in enumerate(profile.candidates) if c.name in infeasible}
+    warnings = [w for w in profile.warnings if w not in moot]
     model_warnings = [w for w in (spread["warning"], spread["experience_warning"]) if w]
     model_warnings.extend(
         flag
