@@ -17,7 +17,7 @@ The numbers below come from engine commit 13f2c31 (model version 0.7.0), exporte
 .venv/bin/python validation/after_launch/run_after_launch.py
 ```
 
-That one command exports the engine at HEAD to a temporary folder, runs everything and writes `results.json`. `--rev <commit>` tests another commit and `--working-tree` tests the working tree as it is.
+That one command exports the engine at HEAD to a temporary folder, runs everything and writes `results.json`. `--rev <commit>` tests another commit and `--working-tree` tests the working tree as it is. The committed `results.json` was written with `--rev 13f2c31`; a second run gives the same numbers, only the run time differs.
 
 ## How a world is built
 

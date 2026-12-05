@@ -1,6 +1,6 @@
 {
  "engine_commit": "13f2c31",
- "engine_source": "git archive HEAD",
+ "engine_source": "git archive 13f2c31",
  "main_hours_per_week": 5,
  "scenarios": {
   "5_hours_a_week": {
@@ -20833,5 +20833,5 @@
   }
  },
  "model_version": "0.7.0",
- "runtime_seconds": 102.8
+ "runtime_seconds": 99.8
 }
