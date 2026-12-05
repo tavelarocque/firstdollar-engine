@@ -72,7 +72,12 @@ class PastSales:
 
 @dataclass(frozen=True)
 class CandidateProduct:
-    """One candidate product (a "trade") proposed by the interview."""
+    """One candidate product (a "trade") proposed by the interview.
+
+    ``fit_score`` is the mean fit. ``fit_sd`` is its standard deviation, or
+    None to use the model default. ``fit_source`` records how the profile gave
+    it: "number", "mean_sd" or "samples".
+    """
 
     name: str
     type: str
@@ -80,6 +85,8 @@ class CandidateProduct:
     thesis: str
     fit_score: float
     price: Optional[float] = None
+    fit_sd: Optional[float] = None
+    fit_source: str = "number"
 
 
 @dataclass(frozen=True)
@@ -154,6 +161,34 @@ def _number(
         problems.append("%s must be at most %g, got %g" % (label, maximum, value))
         return None
     return value
+
+
+def _parse_fit(value: Any, path: str, problems: List[str]):
+    """Read a fit score given as a number, {"mean", "sd"} or a list of samples.
+
+    Returns (mean, sd, source). sd is None when the profile does not pin it
+    down (a bare number, or a single sample), so the model default applies.
+    """
+    label = path + ".fit_score"
+    if value is None:
+        problems.append(label + " is missing or null: fill it in")
+        return None, None, "number"
+    if isinstance(value, dict):
+        mean = _number(value, "mean", label, problems, minimum=0, maximum=1)
+        sd = _number(value, "sd", label, problems, required=False, minimum=0)
+        return mean, sd, "mean_sd"
+    if isinstance(value, (list, tuple)):
+        if not value or not all(_is_number(v) and 0 <= v <= 1 for v in value):
+            problems.append(label + " as a list must hold one or more numbers between 0 and 1")
+            return None, None, "samples"
+        samples = [float(v) for v in value]
+        mean = sum(samples) / len(samples)
+        sd = None
+        if len(samples) > 1:
+            sd = (sum((v - mean) ** 2 for v in samples) / (len(samples) - 1)) ** 0.5
+        return mean, sd, "samples"
+    mean = _number({"fit_score": value}, "fit_score", path, problems, minimum=0, maximum=1)
+    return mean, None, "number"
 
 
 def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Optional[Audience]:
@@ -277,7 +312,7 @@ def _parse_candidates(
                 "%s.type must be one of %s, got %r"
                 % (path, ", ".join(PRODUCT_TYPES), item.get("type"))
             )
-        fit = _number(item, "fit_score", path, problems, minimum=0, maximum=1)
+        fit, fit_sd, fit_source = _parse_fit(item.get("fit_score"), path, problems)
         price = _number(
             item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True
         )
@@ -300,6 +335,8 @@ def _parse_candidates(
                 thesis=str(item.get("thesis") or ""),
                 fit_score=fit,
                 price=price,
+                fit_sd=fit_sd,
+                fit_source=fit_source,
             )
         )
     return candidates

@@ -14,14 +14,20 @@ table match, so a match is expected, not evidence.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
 from . import priors
-from .conversion import base_conversion, prior_mean_conversion, tier_label
+from .conversion import (
+    base_conversion,
+    prior_mean_conversion,
+    sample_fit,
+    segment_multiplier,
+    tier_label,
+)
 from .priors import DEFAULT_CONFIG, ModelConfig
-from .simulate import lognormal_reach, segment_multiplier, stream
+from .simulate import lognormal_reach, stream
 
 
 @dataclass(frozen=True)
@@ -52,17 +58,20 @@ def simulate_population(
     avg_views = followers * view_rate
     share = rng.beta(*config.calibration_segment_share_beta, size=n)
     _used, share_multiplier = segment_multiplier(share, config)
-    centre = avg_views * config.planned_promotions * config.overlap_discount * share_multiplier
+    centre = avg_views * config.planned_promotions * config.overlap_discount
     reach = lognormal_reach(centre, config.reach_sigma_fallback, rng.standard_normal(n))
 
     types = list(config.calibration_product_mix.keys())
     weights = np.array([config.calibration_product_mix[t] for t in types], dtype=float)
     type_index = rng.choice(len(types), size=n, p=weights / weights.sum())
     price = np.array([config.avg_per_sale[t] for t in types])[type_index]
-    fit = rng.beta(*config.calibration_fit_beta, size=n)
+    fit_mean = rng.beta(*config.calibration_fit_beta, size=n)
+    fit = sample_fit(fit_mean, config.fit_sd_default, config, rng, n)
     fmt = np.array([config.format_conversion_multiplier.get(t, 1.0) for t in types])[type_index]
 
-    p0 = prior_mean_conversion(base_conversion(followers, config), price, fit, config, fmt)
+    p0 = prior_mean_conversion(
+        base_conversion(followers, config), price, fit, config, fmt, share_multiplier
+    )
     pseudo_sales = config.prior_pseudo_sales
     conversion = rng.beta(pseudo_sales, pseudo_sales / p0 - pseudo_sales)
     sales = rng.poisson(reach * conversion).astype(float)
@@ -110,6 +119,37 @@ def calibrate(
             )
         )
     return rows
+
+
+def calibration_summary(
+    config: ModelConfig = DEFAULT_CONFIG,
+    n_per_tier: Optional[int] = None,
+    seed: int = 0,
+) -> Dict[str, Any]:
+    """The calibration check as a JSON-ready dict, for the report and the platform."""
+    rows = calibrate(config, n_per_tier=n_per_tier, seed=seed)
+    return {
+        "tolerance": config.calibration_tolerance,
+        "all_within_tolerance": all(row.within_tolerance for row in rows),
+        "creators_per_tier": int(n_per_tier or config.calibration_creators_per_tier),
+        "seed": seed,
+        "source": priors.STAN_SOURCE_URL,
+        "note": "Synthetic creators per follower tier compared with Stan's tier means. "
+        "The reach assumptions were tuned to this table, so it checks the wiring only.",
+        "tiers": [
+            {
+                "tier": row.tier,
+                "label": row.label,
+                "stan_mean_monthly_revenue": row.target,
+                "simulated_mean_monthly_revenue": round(row.simulated, 2),
+                "ratio": round(row.ratio, 4),
+                "within_tolerance": row.within_tolerance,
+                "share_with_a_sale": round(row.share_with_a_sale, 4),
+                "avg_per_sale": round(row.avg_per_sale, 2),
+            }
+            for row in rows
+        ],
+    }
 
 
 def suggest_typical_reach(

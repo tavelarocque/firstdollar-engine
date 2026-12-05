@@ -1,6 +1,6 @@
 # Profile schema
 
-The model reads one JSON file per creator. It is produced by the onboarding interview and the audience upload. Examples: `examples/tiny_account.json` (runs as is) and `examples/tave_real.json` (placeholders to fill in).
+The model reads one JSON file per creator. It is produced by the onboarding interview and the audience upload. Examples: `examples/tiny_account.json` (runs as is), `examples/tiny_account_close.json` (the same account with a near tie at the top) and `examples/tave_real.json` (placeholders to fill in).
 
 Only platform aggregates go in the audience block. No data about individual followers.
 
@@ -64,7 +64,7 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | `std_views_per_post` | number, 0 or more | optional | Spread of the reach distribution. If missing, a fallback sigma of 0.5 is used. |
 | `posts_last_90_days` | number | display | Posting cadence. |
 | `engagement_rate` | number 0 to 1 | display | As a fraction, so 4.5% is 0.045. |
-| `segments` | list | optional | Each: `name` (string), `share` (0 to 1), `description`. Effective reach for a product = reach x its segment's share (floored at 0.1) x 2.0. Products that name the same segment share reach draws. |
+| `segments` | list | optional | Each: `name` (string), `share` (0 to 1), `description`. Effective reach for a product = reach x its segment's share (floored at 0.1) x 2.0, applied as a conversion multiplier. Products that name the same segment share reach draws. |
 | `job_titles`, `industries`, `seniority`, `locations`, `age_bands` | lists | display | Each item: `label` (string), `share` (0 to 1). |
 
 ## past_sales
@@ -85,8 +85,18 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | `type` | string | **required** | One of `download`, `course`, `meeting`, `membership`, `webinar`, `community`. Common synonyms are accepted (for example `1:1 call`, `digital download`, `workshop`). |
 | `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised. |
 | `thesis` | string | display | Why this person, why this buyer. |
-| `fit_score` | number 0 to 1 | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. |
+| `fit_score` | number 0 to 1, or object, or list | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. Three accepted forms, see below. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |
+
+### fit_score forms
+
+The fit score is uncertain, so each Monte Carlo draw samples it from a beta distribution with the given mean and standard deviation.
+
+| Form | Example | Meaning |
+|---|---|---|
+| number | `0.7` | Mean 0.7, default sd 0.1. |
+| object | `{"mean": 0.7, "sd": 0.15}` | Mean and sd given. `sd` is optional (default 0.1); `"sd": 0` means certain. |
+| list | `[0.6, 0.7, 0.8, 0.7, 0.7]` | Samples from repeated LLM scoring: their mean and sample sd are used. A single sample gets the default sd. |
 
 ## Minimal valid profile
 
@@ -107,13 +117,14 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | Field | Notes |
 |---|---|
 | `model_version`, `seed`, `n_draws`, `horizon_days` | Run metadata. The seed is always recorded, so any run can be repeated. |
-| `ranking_metric`, `ranking_tie_break`, `rank_basis` | How tickets are ordered: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`; ties broken by revenue per creator-hour; ranks come from the selection run. |
+| `ranking_metric`, `ranking_near_tie`, `ranking_tie_break`, `rank_basis` | How tickets are ordered: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`. Under `p_sale`, products within `ranking_near_tie` (0.02 = 2 points) of the leader are ordered by expected revenue. Remaining ties go to revenue per creator-hour. Ranks come from the selection run. |
 | `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. |
 | `tickets` | Trade tickets, best first by the ranking metric. Infeasible products are last. |
 | `winners_curse` | Winner's curse check: `winner`, `metric`, `selection_estimate`, `resimulated_estimate`, `change`, `relative_change`, `expected_revenue` (`selection`, `resimulated`, `change`), `resimulated` (names), `reference`. Null if the correction is off. |
 | `best_pair` | The pair with the best Sharpe-like ratio (heuristic), or null. |
 | `pairs` | Up to 10 pairs, best first. |
 | `assumptions` | The settings used for this run. |
+| `calibration` | Calibration summary (`--json` and `--out` only): `tolerance`, `all_within_tolerance`, `creators_per_tier`, `note`, and `tiers[]` with `tier`, `label`, `stan_mean_monthly_revenue`, `simulated_mean_monthly_revenue`, `ratio`, `within_tolerance`, `share_with_a_sale`, `avg_per_sale`. |
 | `caveats`, `warnings` | Text to show next to the numbers. |
 | `summary` | The plain-text summary. |
 
@@ -121,7 +132,9 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 
 | Field | Notes |
 |---|---|
-| `rank`, `name`, `type`, `target_segment`, `segment_share`, `thesis`, `fit_score` | Identity. |
+| `rank`, `name`, `type`, `target_segment`, `segment_share`, `thesis` | Identity. |
+| `fit_score`, `fit_sd`, `fit_source` | Fit as given: mean, sd, and how the profile gave it (`number`, `mean_sd` or `samples`). |
+| `fit_shrinkage` | What the model used after shrinkage: `shrunk`, `sd_after`, `target`, `target_source`, `weight_on_score` (k), `tau`, `tau_floored`. |
 | `feasible` | False for meetings when calls are off or there are no hours. |
 | `price`, `price_source` | `stan_type_average` or `profile`. |
 | `resimulated` | True for the top 2: their headline figures below come from a fresh, independent re-simulation. |
@@ -131,10 +144,23 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget` | Time cost. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
-| `reach` | `audience_centre` (before the segment), `segment_share_used`, `segment_multiplier`, `centre` (effective), `sigma`, `p10`, `p50`, `p90`. |
-| `conversion` | `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor`, `fit_factor`, `format_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `reach` | `centre` (viewers of the promotion posts), `effective_centre` (inside the target segment), `sigma`, `p10`, `p50`, `p90`. |
+| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `drivers` | Waterfall from the base rate to the final rate, see below. |
 | `key_risk`, `notes` | Plain sentences. |
 | `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
+
+## tickets[].drivers
+
+Made to render as a waterfall. `base_rate` times every step's `value` equals `final_rate`.
+
+| Field | Notes |
+|---|---|
+| `unit` | Purchases per viewer of the promotion posts. |
+| `base_rate`, `base_reason` | The rate implied by Stan's figures for this follower count, and where it comes from. |
+| `steps[]` | In order: `price`, `fit`, `fit_shrinkage`, `format`, `segment`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
+| `final_rate` | The conversion rate the simulation is centred on (the posterior mean). |
+| `clipped` | True if the stack of fit x format x segment hit the 0.33 to 3.0 band. |
 
 ## best_pair and pairs[]
 

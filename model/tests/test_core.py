@@ -159,10 +159,96 @@ def test_prior_adjusts_for_price_and_fit():
     assert conversion_posterior(5_000, 67.0, 1.0, None, DEFAULT_CONFIG).fit_factor == pytest.approx(1.5)
 
 
-def test_past_sales_price_is_rescaled_with_the_same_elasticity():
-    cheap_history = PastSales(count=40, viewers=4_000, avg_price=67.0 / 4)
-    post = conversion_posterior(5_000, 67.0, 0.5, cheap_history, DEFAULT_CONFIG)
-    assert post.own_sales == pytest.approx(40 * 4 ** -0.6)
+def test_past_sales_price_is_rescaled_with_the_same_price_multiplier():
+    in_band = PastSales(count=40, viewers=4_000, avg_price=40.0)
+    post = conversion_posterior(5_000, 80.0, 0.5, in_band, DEFAULT_CONFIG)
+    assert post.own_sales == pytest.approx(40 * 2 ** -0.6), "twice the price, 0.66x the sales"
+
+    very_cheap = PastSales(count=40, viewers=4_000, avg_price=5.0)
+    post = conversion_posterior(5_000, 67.0, 0.5, very_cheap, DEFAULT_CONFIG)
+    assert post.own_sales == pytest.approx(40 / 1.5), "the history's price effect is clipped too"
+
+
+def test_price_multiplier_has_its_own_clip():
+    from model.conversion import price_factor, raw_price_factor
+
+    assert DEFAULT_CONFIG.price_multiplier_clip == (0.5, 1.5)
+    assert float(raw_price_factor(5.0, DEFAULT_CONFIG)) == pytest.approx((5 / 67) ** -0.6)
+    assert float(raw_price_factor(5.0, DEFAULT_CONFIG)) > 4.5
+    for price in (1.0, 5.0, 15.0, 29.0, 34.0):
+        assert float(price_factor(price, DEFAULT_CONFIG)) == pytest.approx(1.5)
+    for price in (213.0, 500.0, 5_000.0):
+        assert float(price_factor(price, DEFAULT_CONFIG)) == pytest.approx(0.5)
+    for price in (35.0, 51.0, 67.0, 96.0, 191.0):
+        assert float(price_factor(price, DEFAULT_CONFIG)) == pytest.approx((price / 67) ** -0.6)
+    # The band is what Stan's per-sale averages cover: $33 (community) to $191 (meeting).
+    assert float(raw_price_factor(33.0, DEFAULT_CONFIG)) == pytest.approx(1.53, abs=0.01)
+    assert float(raw_price_factor(191.0, DEFAULT_CONFIG)) == pytest.approx(0.53, abs=0.01)
+
+    wide = ModelConfig(price_multiplier_clip=(0.5, 2.0))
+    assert float(price_factor(5.0, wide)) == pytest.approx(2.0)
+    post = conversion_posterior(5_000, 5.0, 0.5, None, DEFAULT_CONFIG)
+    assert post.price_factor == pytest.approx(1.5)
+    assert post.price_factor_unclipped == pytest.approx((5 / 67) ** -0.6)
+
+
+def price_variant(price, name="Kit", **kwargs):
+    profile = make_profile(products=[product(name, price=price)], **kwargs)
+    return simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=42)
+
+
+def test_chance_of_sale_plateaus_below_the_price_clip():
+    sims = {price: price_variant(price) for price in (5, 9, 15, 29, 51, 79, 99)}
+    plateau = sims[5].p_sale
+    for price in (9, 15, 29):
+        assert sims[price].p_sale == pytest.approx(plateau, abs=1e-12), "no reward for going cheaper"
+    assert plateau > sims[51].p_sale > sims[79].p_sale > sims[99].p_sale
+    revenue = [sims[price].revenue.mean() for price in (5, 9, 15, 29)]
+    assert revenue == sorted(revenue), "on the plateau a lower price only costs revenue"
+    assert sims[29].revenue.mean() == pytest.approx(sims[5].revenue.mean() * 29 / 5)
+
+
+def test_five_dollar_version_cannot_beat_the_51_dollar_version_by_more_than_the_guard_allows():
+    from model.simulate import rank_simulations
+
+    cheap, full = price_variant(5), price_variant(51)
+    # 1. The price clip bounds the edge: $5 gets x1.5, never the unclipped x4.7.
+    assert cheap.posterior.price_factor == pytest.approx(1.5)
+    assert cheap.posterior.prior_mean / full.posterior.prior_mean == pytest.approx(
+        1.5 / (51 / 67) ** -0.6
+    )
+    edge = cheap.p_sale - full.p_sale
+    most_the_clip_allows = price_variant(34).p_sale - full.p_sale
+    assert 0 < edge <= most_the_clip_allows + 1e-12
+    unclipped = ModelConfig(price_multiplier_clip=(1e-6, 1e6))
+    profile = make_profile(products=[product("Kit", price=5)])
+    assert simulate_product(profile, profile.candidates[0], unclipped, seed=42).p_sale - full.p_sale > 2 * edge
+
+    # 2. The near-tie guard: when the edge is within 2 points, expected revenue decides.
+    for followers, views in ((5_000, 1_000), (60_000, 30_000), (300, 60)):
+        profile = make_profile(
+            followers=followers,
+            avg_views=views,
+            products=[product("Kit at 5", price=5), product("Kit at 51", price=51)],
+        )
+        cheap_sim, full_sim = (
+            simulate_product(profile, c, DEFAULT_CONFIG, seed=42) for c in profile.candidates
+        )
+        ranked = rank_simulations([cheap_sim, full_sim], DEFAULT_CONFIG)
+        lead = cheap_sim.p_sale - full_sim.p_sale
+        assert full_sim.expected_revenue > cheap_sim.expected_revenue
+        if lead <= DEFAULT_CONFIG.ranking_near_tie:
+            assert ranked[0].product.name == "Kit at 51", "inside the guard the $51 version wins"
+        else:
+            assert ranked[0].product.name == "Kit at 5"
+            assert lead <= most_the_clip_allows + 0.05, "and the lead is never more than the clip allows"
+
+    # 3. Among prices on the plateau the dearer one always ranks first.
+    profile = make_profile(products=[product("Kit at 5", price=5), product("Kit at 29", price=29)])
+    ranked = rank_simulations(
+        [simulate_product(profile, c, DEFAULT_CONFIG, seed=42) for c in profile.candidates], DEFAULT_CONFIG
+    )
+    assert ranked[0].product.name == "Kit at 29"
 
 
 def test_reach_sigma_uses_view_variability_with_fallback():
@@ -183,6 +269,9 @@ def test_reach_is_centred_on_views_times_promotions_times_overlap():
     assert sim.reach.mean() == pytest.approx(sim.reach_centre, rel=0.02)
 
 
+NO_CLIP = ModelConfig(multiplier_clip=(1e-6, 1e6), fit_shrinkage=False)
+
+
 def test_effective_reach_scales_with_segment_share_and_relevance():
     profile = make_profile(
         avg_views=1_000,
@@ -194,28 +283,85 @@ def test_effective_reach_scales_with_segment_share_and_relevance():
             product("Unlisted", segment="Somebody else"),
         ],
     )
-    sims = {c.name: simulate_product(profile, c, DEFAULT_CONFIG, seed=1) for c in profile.candidates}
+    sims = {c.name: simulate_product(profile, c, NO_CLIP, seed=1) for c in profile.candidates}
     audience_reach = 1_000 * 6 * 0.6
-    assert DEFAULT_CONFIG.segment_relevance_factor == 2.0
-    assert sims["Neutral"].reach_centre == pytest.approx(audience_reach * 0.5 * 2.0)
-    assert sims["Broad"].reach_centre == pytest.approx(audience_reach * 0.8 * 2.0)
-    assert sims["Narrow"].reach_centre == pytest.approx(audience_reach * 0.25 * 2.0)
+    assert NO_CLIP.segment_relevance_factor == 2.0
+    assert sims["Neutral"].effective_reach_centre == pytest.approx(audience_reach * 0.5 * 2.0)
+    assert sims["Broad"].effective_reach_centre == pytest.approx(audience_reach * 0.8 * 2.0)
+    assert sims["Narrow"].effective_reach_centre == pytest.approx(audience_reach * 0.25 * 2.0)
     assert sims["Niche"].segment_share_used == 0.1, "a 2% segment is floored at 10%"
-    assert sims["Niche"].reach_centre == pytest.approx(audience_reach * 0.1 * 2.0)
+    assert sims["Niche"].effective_reach_centre == pytest.approx(audience_reach * 0.1 * 2.0)
     assert sims["Niche"].revenue.mean() > 0, "niche products are discounted, not zeroed"
     assert sims["Unlisted"].segment_multiplier == pytest.approx(1.0), "unknown share is neutral"
     assert any("Somebody else" in warning for warning in profile.warnings)
     assert sims["Broad"].p_sale > sims["Neutral"].p_sale > sims["Narrow"].p_sale > sims["Niche"].p_sale
-    for sim in sims.values():
-        assert sim.audience_reach_centre == pytest.approx(audience_reach)
-        assert sim.reach.mean() == pytest.approx(sim.reach_centre, rel=0.03)
+    neutral = sims["Neutral"].posterior.prior_mean
+    for name, multiplier in (("Broad", 1.6), ("Narrow", 0.5), ("Niche", 0.2), ("Unlisted", 1.0)):
+        sim = sims[name]
+        assert sim.posterior.segment_factor == pytest.approx(multiplier)
+        assert sim.posterior.prior_mean == pytest.approx(neutral * multiplier)
+        assert sim.reach_centre == pytest.approx(audience_reach), "everyone sees the posts"
+        assert sim.sales.mean() == pytest.approx(
+            sim.effective_reach_centre * sim.posterior.prior_mean / multiplier, rel=0.08
+        )
 
 
 def test_segment_settings_are_configurable():
     profile = make_profile(avg_views=1_000, products=[product("Niche", segment="Tiny segment")])
-    config = ModelConfig(segment_relevance_factor=1.0, segment_share_floor=0.05)
+    config = ModelConfig(segment_relevance_factor=1.0, segment_share_floor=0.05, multiplier_clip=(1e-6, 1e6))
     sim = simulate_product(profile, profile.candidates[0], config, seed=1)
-    assert sim.reach_centre == pytest.approx(3_600 * 0.05)
+    assert sim.posterior.segment_factor == pytest.approx(0.05)
+    assert sim.effective_reach_centre == pytest.approx(3_600 * 0.05)
+
+
+def test_stacked_multipliers_are_clipped_to_the_configured_band():
+    assert DEFAULT_CONFIG.multiplier_clip == (0.33, 3.0)
+    assert DEFAULT_CONFIG.clipped_multipliers == ("fit", "format", "segment")
+    base = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG)
+
+    # Everything optimistic at once: fit 1.5 x download 1.422 x segment 2.0 = 4.27.
+    high = conversion_posterior(5_000, 67.0, 1.0, None, DEFAULT_CONFIG, product_type="download", segment_factor=2.0)
+    assert high.stacked_multiplier == pytest.approx(1.5 * 1.422 * 2.0)
+    assert high.clip_factor == pytest.approx(3.0 / high.stacked_multiplier)
+    assert high.prior_mean == pytest.approx(base.prior_mean * 3.0)
+
+    # Everything pessimistic at once: fit 0.5 x membership 0.814 x segment 0.2 = 0.08.
+    low = conversion_posterior(5_000, 67.0, 0.0, None, DEFAULT_CONFIG, product_type="membership", segment_factor=0.2)
+    assert low.stacked_multiplier == pytest.approx(0.5 * 0.814 * 0.2)
+    assert low.clip_factor > 1.0
+    assert low.prior_mean == pytest.approx(base.prior_mean * 0.33)
+
+    # Inside the band nothing happens.
+    inside = conversion_posterior(5_000, 67.0, 0.8, None, DEFAULT_CONFIG, product_type="download", segment_factor=1.1)
+    assert inside.clip_factor == pytest.approx(1.0)
+    assert inside.prior_mean == pytest.approx(base.prior_mean * 1.3 * 1.422 * 1.1)
+
+
+def test_price_sits_outside_the_stack_clip_by_default_and_can_be_included():
+    stacked = conversion_posterior(5_000, 40.0, 1.0, None, DEFAULT_CONFIG, product_type="download", segment_factor=2.0)
+    price = (40 / 67) ** -0.6
+    assert stacked.clip_factor < 1.0
+    assert stacked.prior_mean == pytest.approx(stacked.base_conversion * price * 3.0), "price multiplies on top"
+
+    with_price = ModelConfig(clipped_multipliers=("price", "fit", "format", "segment"))
+    capped = conversion_posterior(5_000, 40.0, 1.0, None, with_price, product_type="download", segment_factor=2.0)
+    assert capped.prior_mean == pytest.approx(capped.base_conversion * 3.0)
+
+
+def test_clip_band_is_configurable_and_flows_into_the_simulation():
+    profile = make_profile(
+        followers=5_000, avg_views=2_000, products=[product("Hit", fit=1.0, segment="Big segment")]
+    )
+    clipped = simulate_product(profile, profile.candidates[0], ModelConfig(fit_shrinkage=False), seed=2)
+    free = simulate_product(profile, profile.candidates[0], NO_CLIP, seed=2)
+    tight = simulate_product(
+        profile, profile.candidates[0], ModelConfig(multiplier_clip=(0.8, 1.25), fit_shrinkage=False), seed=2
+    )
+    assert free.posterior.stacked_multiplier == pytest.approx(1.5 * 1.422 * 1.6)
+    assert clipped.posterior.prior_mean == pytest.approx(free.posterior.prior_mean * 3.0 / (1.5 * 1.422 * 1.6))
+    assert tight.posterior.prior_mean == pytest.approx(free.posterior.prior_mean * 1.25 / (1.5 * 1.422 * 1.6))
+    assert free.sales.mean() > clipped.sales.mean() > tight.sales.mean()
+    assert free.p_sale > clipped.p_sale > tight.p_sale
 
 
 def test_format_multiplier_is_derived_from_stan_units_and_applied_to_the_prior():

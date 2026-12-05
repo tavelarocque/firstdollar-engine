@@ -86,7 +86,7 @@ def test_resimulated_estimate_is_not_systematically_above_the_selection_estimate
     # is biased upward. Its fresh estimate must not be.
     candidates = [product("Kit %d" % i, segment="Segment %d" % i) for i in range(8)]
     profile = make_profile(followers=4_000, avg_views=250, std_views=150, products=candidates)
-    config = ModelConfig(ranking_metric=metric, n_draws=300, ranking_tie_decimals=6)
+    config = ModelConfig(ranking_metric=metric, n_draws=300, ranking_near_tie=0.0)
 
     truth = metric_value(
         simulate_product(profile, profile.candidates[0], ModelConfig(n_draws=200_000), seed=999), metric

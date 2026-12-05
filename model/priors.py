@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
-MODEL_VERSION = "0.2.0"
+MODEL_VERSION = "0.4.0"
 
 STAN_SOURCE_URL = "https://stan.store/blog/state-of-the-creator-economy"
 
@@ -127,6 +127,9 @@ PROMO_VIEW_CORRELATION: float = 1.0
 # ASSUMPTION: a product is promoted to the whole audience but only its target
 # segment is in the market for it, so
 #     effective reach = reach x segment share x relevance factor.
+# In the code this is applied as a conversion multiplier per viewer of the
+# promotion posts (segment share x relevance), which is the same thing for
+# expected sales and lets it sit under the multiplier clip with fit and format.
 # The relevance factor says how much more likely a viewer inside the target
 # segment is to buy than the average viewer. At 2.0 a product aimed at half of
 # the audience is neutral (multiplier 1.0), one aimed at a quarter gets 0.5,
@@ -178,9 +181,21 @@ TIER_TYPICAL_MONTHLY_REACH: Dict[str, float] = {
 # better per view.
 
 # ASSUMPTION: price elasticity of conversion relative to the $67 anchor.
-# conversion multiplier = (price / 67) ** (-PRICE_ELASTICITY).
+# conversion multiplier = (price / 67) ** (-PRICE_ELASTICITY), clipped to
+# PRICE_MULTIPLIER_CLIP (below).
 # At 0.6 a product at twice the anchor price converts about 66% as often.
 PRICE_ELASTICITY: float = 0.6
+
+# ASSUMPTION: the price effect has its own clip. Stan's per-sale averages run
+# from $33 (community) to $191 (meeting), which at elasticity 0.6 is a price
+# multiplier of 1.53 down to 0.53. That is the only price range the data
+# speaks to, so the multiplier is held inside (0.5, 1.5), the same band rounded:
+# it is flat below about $34 and above about $213. Without this, a product
+# priced at $5 would get a multiplier of 4.7 and the chance of a first sale
+# would keep rising as the price fell, which rewards underpricing with no
+# evidence behind it. Widening the top to 2.0 would extend the effect down to
+# about $21, below anything in Stan's table.
+PRICE_MULTIPLIER_CLIP: Tuple[float, float] = (0.5, 1.5)
 
 # ASSUMPTION about relative demand by format. Stan's units sold by type are very
 # uneven (2.2M downloads against 300K courses and 236K memberships). That gap
@@ -214,6 +229,64 @@ FORMAT_CONVERSION_MULTIPLIER: Dict[str, float] = _format_multipliers(
 # ASSUMPTION: the interview fit score in [0, 1] maps linearly onto this
 # conversion multiplier range. A fit of 0.5 is neutral (multiplier 1.0).
 FIT_MULTIPLIER_RANGE: Tuple[float, float] = (0.5, 1.5)
+
+# ASSUMPTION: the fit score is itself uncertain. In every Monte Carlo draw the
+# fit is sampled from a beta distribution with the given mean and standard
+# deviation. When the profile gives only a number, this default sd is used.
+# When it gives repeated LLM scores, their sample sd is used.
+FIT_SD_DEFAULT: float = 0.1
+
+# Numerical guard: a beta distribution on [0, 1] cannot have an sd above
+# sqrt(mean x (1 - mean)). The sd is capped at this share of that limit, which
+# keeps the distribution single-peaked for scores near 0 or 1.
+FIT_SD_MAX_SHARE: float = 0.5
+
+# Fit shrinkage (Smith and Winkler 2006, "The Optimizer's Curse"): a fit score
+# is a noisy reading, and the highest of several noisy readings is partly luck.
+# Each score is pulled toward a group mean m in proportion to how noisy it is:
+#     fit_shrunk = m + k x (fit - m),   k = tau^2 / (tau^2 + sd^2)
+# where sd is the score's own standard deviation and tau^2 is how much true
+# fit really varies across candidates. The per-draw sampling then uses the
+# posterior spread sd x sqrt(k).
+FIT_SHRINKAGE: bool = True
+
+# m is the mean fit of the candidates of the same format in this profile. With
+# fewer candidates than this in the format group, the fallback below is used.
+FIT_SHRINK_MIN_GROUP: int = 3
+
+# ASSUMPTION: fallback target when the format group is too small.
+#   "all"      the mean fit across all of this person's candidates. It
+#              corrects the luck of the top score. In our noise experiment
+#              (fit sd 0.1, 400 trials) it was the closest to unbiased.
+#   "neutral"  0.5, the neutral fit. It also pulls down a scorer that is
+#              generous overall, but it over-corrects when the candidates
+#              really are good: in the same experiment it turned a 0.4 point
+#              overstatement of the winner into a 1.6 point understatement.
+# A profile with a single candidate has no mean to shrink toward, so it always
+# uses the neutral fit.
+FIT_SHRINK_FALLBACK: str = "all"
+FIT_NEUTRAL: float = 0.5
+
+# tau^2 is estimated from the candidates: the sample variance of their fit
+# scores minus the average noise variance (their mean sd^2), because observed
+# spread = true spread + noise. ASSUMPTION, the floor: tau is never taken
+# below 0.1 (tau^2 = 0.01), the same size as the default scoring noise. With a
+# handful of candidates the sample estimate is itself very noisy, and without
+# a floor a set of similar scores would be shrunk all the way to the mean. At
+# the floor and the default sd of 0.1, k = 0.5.
+FIT_SHRINK_TAU_FLOOR: float = 0.1
+
+# ASSUMPTION: multiplier discipline. Several adjustments stack on top of the
+# base rate, and each one is a judgment call, so their combined effect is kept
+# inside a band. The product of the multipliers named in CLIPPED_MULTIPLIERS is
+# clipped to MULTIPLIER_CLIP: no stack of optimistic inputs can raise the rate
+# more than 3x, and no stack of pessimistic ones can cut it below a third.
+MULTIPLIER_CLIP: Tuple[float, float] = (0.33, 3.0)
+
+# Which multipliers are inside the stack clip. Price is not in the stack: it
+# has its own clip (PRICE_MULTIPLIER_CLIP above). Add "price" here to put it
+# under the stack clip as well.
+CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment")
 
 # ASSUMPTION: the prior is worth this many pseudo-SALES. The equivalent number
 # of pseudo-viewers is m = PRIOR_PSEUDO_SALES / prior conversion rate for the
@@ -285,14 +358,16 @@ FAN_DECAY_TAU_DAYS: float = 10.0
 #   "ev"           expected 30-day revenue
 #   "ev_per_hour"  expected revenue per creator-hour
 #   "sharpe"       mean over standard deviation of revenue per creator-hour
-# Ties are broken by expected revenue per creator-hour.
+# Remaining ties are broken by expected revenue per creator-hour.
 RANKING_METRICS: Tuple[str, ...] = ("p_sale", "ev", "ev_per_hour", "sharpe")
 RANKING_METRIC: str = "p_sale"
 
-# ASSUMPTION: two products whose chance of a first sale agrees to this many
-# decimals (2 = the same whole percent, which is what the ticket shows) count
-# as tied and are ordered by revenue per creator-hour instead.
-RANKING_TIE_DECIMALS: int = 2
+# ASSUMPTION: near-tie guard for the "p_sale" ranking. Products whose chance
+# of a first sale is within this distance of the leader (0.02 = 2 points) count
+# as tied with it and are ordered by expected revenue instead. A 2-point edge
+# in the chance of a sale is inside what the inputs can resolve, and without
+# the guard it would let a much cheaper, much less valuable product win.
+RANKING_NEAR_TIE: float = 0.02
 
 # Winner's curse correction (Smith and Winkler 2006, "The Optimizer's Curse",
 # Management Science 52(3)): the option that ranks first on noisy estimates
@@ -436,10 +511,20 @@ class ModelConfig:
     )
     interpolate_tiers: bool = INTERPOLATE_TIERS
     price_elasticity: float = PRICE_ELASTICITY
+    price_multiplier_clip: Tuple[float, float] = PRICE_MULTIPLIER_CLIP
     format_conversion_multiplier: Dict[str, float] = field(
         default_factory=lambda: dict(FORMAT_CONVERSION_MULTIPLIER)
     )
     fit_multiplier_range: Tuple[float, float] = FIT_MULTIPLIER_RANGE
+    fit_sd_default: float = FIT_SD_DEFAULT
+    fit_sd_max_share: float = FIT_SD_MAX_SHARE
+    fit_shrinkage: bool = FIT_SHRINKAGE
+    fit_shrink_min_group: int = FIT_SHRINK_MIN_GROUP
+    fit_shrink_fallback: str = FIT_SHRINK_FALLBACK
+    fit_neutral: float = FIT_NEUTRAL
+    fit_shrink_tau_floor: float = FIT_SHRINK_TAU_FLOOR
+    multiplier_clip: Tuple[float, float] = MULTIPLIER_CLIP
+    clipped_multipliers: Tuple[str, ...] = CLIPPED_MULTIPLIERS
     prior_pseudo_sales: float = PRIOR_PSEUDO_SALES
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 
@@ -453,7 +538,7 @@ class ModelConfig:
     fan_decay_tau_days: float = FAN_DECAY_TAU_DAYS
 
     ranking_metric: str = RANKING_METRIC
-    ranking_tie_decimals: int = RANKING_TIE_DECIMALS
+    ranking_near_tie: float = RANKING_NEAR_TIE
     resimulate_top_n: int = RESIMULATE_TOP_N
 
     kelly_fraction: float = KELLY_FRACTION

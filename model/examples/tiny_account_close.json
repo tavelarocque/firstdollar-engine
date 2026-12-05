@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "_note": "Same as tiny_account.json except that Night Shift Circle has a fit score of 0.80, close to the 0.82 of Night Shift Money Reset. The top two are then nearly tied on chance of a first sale, which is the case where the winner's curse can bite.",
+  "creator": {
+    "handle": "@demo_tiny_close",
+    "name": "Demo persona (fictional), close-call variant"
+  },
+  "experiences": [
+    {
+      "role": "Registered nurse, night shift",
+      "field": "Healthcare",
+      "years": 7,
+      "evidence_quote": "I have worked nights on a surgical ward for seven years."
+    },
+    {
+      "role": "Unit preceptor for new graduate nurses",
+      "field": "Healthcare education",
+      "years": 3,
+      "evidence_quote": "I train every new grad who lands on our unit, about four a year."
+    }
+  ],
+  "skills": [
+    {
+      "name": "Budgeting on an irregular shift income",
+      "proficiency": 4,
+      "evidence_quote": "I paid off 38 thousand dollars of student debt in three years on a nurse's pay."
+    },
+    {
+      "name": "Sleep and meal planning for night shift",
+      "proficiency": 4,
+      "evidence_quote": "The other nurses copy my meal prep and my sleep schedule."
+    },
+    {
+      "name": "Teaching new nurses",
+      "proficiency": 3,
+      "evidence_quote": "I train every new grad who lands on our unit, about four a year."
+    }
+  ],
+  "story": {
+    "challenges": [
+      "Burned out in year two of night shift",
+      "Carried 38 thousand dollars of student debt"
+    ],
+    "transformation": {
+      "from": "Exhausted, in debt, living shift to shift",
+      "to": "Debt free with a routine that makes nights sustainable"
+    },
+    "evidence_quotes": [
+      "In my second year I nearly quit nursing.",
+      "I paid off 38 thousand dollars of student debt in three years on a nurse's pay."
+    ]
+  },
+  "interests": [
+    "personal finance",
+    "meal prep",
+    "sleep science"
+  ],
+  "constraints": {
+    "hours_per_week": 5,
+    "calls": true,
+    "income_target": 200
+  },
+  "audience": {
+    "platform": "instagram",
+    "followers": 312,
+    "avg_views_per_post": 140,
+    "std_views_per_post": 95,
+    "posts_last_90_days": 16,
+    "engagement_rate": 0.062,
+    "segments": [
+      {
+        "name": "Night-shift nurses",
+        "share": 0.55,
+        "description": "Working nurses on nights, mostly in their first five years"
+      },
+      {
+        "name": "Nursing students",
+        "share": 0.25,
+        "description": "Students and new graduates about to start shift work"
+      },
+      {
+        "name": "Friends and family",
+        "share": 0.2,
+        "description": "People who know the creator personally"
+      }
+    ],
+    "job_titles": [
+      {
+        "label": "Registered nurse",
+        "share": 0.48
+      },
+      {
+        "label": "Student",
+        "share": 0.24
+      },
+      {
+        "label": "Other",
+        "share": 0.28
+      }
+    ],
+    "industries": [
+      {
+        "label": "Hospitals and health care",
+        "share": 0.61
+      },
+      {
+        "label": "Education",
+        "share": 0.14
+      },
+      {
+        "label": "Other",
+        "share": 0.25
+      }
+    ],
+    "seniority": [
+      {
+        "label": "Entry",
+        "share": 0.52
+      },
+      {
+        "label": "Mid",
+        "share": 0.36
+      },
+      {
+        "label": "Senior",
+        "share": 0.12
+      }
+    ],
+    "locations": [
+      {
+        "label": "Toronto, ON",
+        "share": 0.44
+      },
+      {
+        "label": "Rest of Canada",
+        "share": 0.31
+      },
+      {
+        "label": "United States",
+        "share": 0.19
+      },
+      {
+        "label": "Other",
+        "share": 0.06
+      }
+    ],
+    "age_bands": [
+      {
+        "label": "18 to 24",
+        "share": 0.27
+      },
+      {
+        "label": "25 to 34",
+        "share": 0.51
+      },
+      {
+        "label": "35 to 44",
+        "share": 0.16
+      },
+      {
+        "label": "45 and over",
+        "share": 0.06
+      }
+    ]
+  },
+  "past_sales": {
+    "count": 2,
+    "viewers": 400,
+    "avg_price": 15
+  },
+  "candidate_products": [
+    {
+      "name": "Night Shift Money Reset",
+      "type": "download",
+      "target_segment": "Night-shift nurses",
+      "thesis": "A budget template built for shift differentials and irregular pay, from someone who cleared 38 thousand dollars of debt on that pay.",
+      "fit_score": 0.82
+    },
+    {
+      "name": "First Year on Nights: 1:1 call",
+      "type": "meeting",
+      "target_segment": "Nursing students",
+      "thesis": "A one hour call for new graduates before their first night rotation, from the nurse who precepts them.",
+      "fit_score": 0.74
+    },
+    {
+      "name": "Sustainable Nights mini course",
+      "type": "course",
+      "target_segment": "Night-shift nurses",
+      "thesis": "Sleep, food and money routines for night shift in five short lessons.",
+      "fit_score": 0.63
+    },
+    {
+      "name": "Night Shift Circle",
+      "type": "community",
+      "target_segment": "Night-shift nurses",
+      "thesis": "A small paid group for accountability between shifts.",
+      "fit_score": 0.8
+    },
+    {
+      "name": "Debt Free on a Nurse's Pay workshop",
+      "type": "webinar",
+      "target_segment": "Nursing students",
+      "thesis": "A live session on the three-year payoff plan.",
+      "fit_score": 0.58
+    }
+  ]
+}

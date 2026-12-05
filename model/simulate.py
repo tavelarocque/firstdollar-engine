@@ -1,7 +1,9 @@
 """Monte Carlo simulation of first-30-day revenue for each candidate product.
 
-Effective reach for a product = audience reach x target segment share (floored)
-x relevance factor. Per draw: effective reach ~ lognormal, conversion ~ Beta posterior, daily sales ~
+Expected sales = reach x conversion, where conversion already carries the
+target segment's share (so effective reach = reach x segment share x relevance)
+together with the price, fit and format multipliers. Per draw: fit ~ beta
+(the fit score is uncertain too), reach ~ lognormal, conversion ~ Beta posterior, daily sales ~
 Poisson(reach x conversion x day weight). The daily Poissons sum to
 Poisson(reach x conversion), so the 30-day totals and the fan chart come from
 the same draws and always agree.
@@ -10,8 +12,10 @@ Random streams are keyed by (seed, run, purpose, name). The "selection" run
 ranks the products; the "confirmation" run re-simulates the winners on
 independent draws (winner's curse correction). Reach draws are keyed by the
 target segment, so two products aimed at the same segment share the same reach
-draws and their revenues are correlated. A product's draws do not change when
-other products are added to or removed from the profile.
+draws and their revenues are correlated. A product's random streams do not
+change when other products are added or removed. Its fit score can, slightly:
+fit scores are shrunk toward a group mean (Smith and Winkler 2006), and the
+group is the profile's candidates.
 """
 
 from __future__ import annotations
@@ -23,7 +27,16 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .conversion import ConversionPosterior, conversion_posterior
+from .conversion import (
+    ConversionPosterior,
+    FitShrinkage,
+    beta_parameters,
+    conversion_posterior,
+    prior_mean_conversion,
+    sample_fit,
+    segment_multiplier,
+    shrink_fits,
+)
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
 
@@ -72,22 +85,6 @@ def reach_centre(audience: Audience, config: ModelConfig) -> float:
     return audience.avg_views_per_post * config.planned_promotions * config.overlap_discount
 
 
-def segment_multiplier(share, config: ModelConfig):
-    """Effective-reach multiplier for a target segment: floored share x relevance.
-
-    ``share`` may be None (unknown segment), in which case the neutral share
-    1 / relevance is used and the multiplier is 1.0. Works on arrays too.
-    Returns (share used, multiplier).
-    """
-    if share is None:
-        used = 1.0 / config.segment_relevance_factor
-    else:
-        used = np.clip(np.asarray(share, dtype=float), config.segment_share_floor, 1.0)
-        if used.ndim == 0:
-            used = float(used)
-    return used, used * config.segment_relevance_factor
-
-
 def lognormal_reach(centre, sigma, z: np.ndarray) -> np.ndarray:
     """Reach draws with mean ``centre`` from standard normal draws ``z``."""
     centre = np.asarray(centre, dtype=float)
@@ -127,7 +124,8 @@ class ProductSimulation:
     price: float
     price_source: str
     posterior: ConversionPosterior
-    audience_reach_centre: float
+    fit: FitShrinkage
+    fit_sd: float
     segment_share_used: float
     segment_multiplier: float
     reach_centre: float
@@ -147,6 +145,11 @@ class ProductSimulation:
     def revenue_per_hour_draws(self) -> np.ndarray:
         """Revenue per creator-hour, per draw."""
         return self.revenue / np.maximum(self.hours, 1e-9)
+
+    @property
+    def effective_reach_centre(self) -> float:
+        """Expected reach inside the target segment: reach x share x relevance."""
+        return self.reach_centre * self.segment_multiplier
 
     @property
     def expected_revenue(self) -> float:
@@ -194,19 +197,23 @@ def simulate_product(
     seed = resolve_seed(seed)
     n = int(config.n_draws)
     price, price_source = resolve_price(product, config)
-    posterior = conversion_posterior(
-        profile.audience.followers,
-        price,
-        product.fit_score,
-        profile.past_sales,
-        config,
-        product_type=product.type,
-    )
-    audience_centre = reach_centre(profile.audience, config)
     share_used, share_multiplier = segment_multiplier(
         profile.segment_share(product.target_segment), config
     )
-    centre = audience_centre * share_multiplier
+    shrinkage = shrink_fits(profile.candidates, config).get(product.name)
+    if shrinkage is None or shrinkage.raw != product.fit_score:
+        shrinkage = shrink_fits([product], config)[product.name]
+    posterior = conversion_posterior(
+        profile.audience.followers,
+        price,
+        shrinkage.shrunk,
+        profile.past_sales,
+        config,
+        product_type=product.type,
+        segment_factor=share_multiplier,
+    )
+    fit_sd = shrinkage.sd_after
+    centre = reach_centre(profile.audience, config)
     sigma = reach_sigma(profile.audience, config)
 
     z = stream(seed, run, "reach", normalise_segment(product.target_segment)).standard_normal(n)
@@ -228,8 +235,23 @@ def simulate_product(
         # Beta(alpha, beta) built from two gammas on separate streams, and the
         # Poisson step on a third. A small change to an input (a slider moving)
         # then moves the draws smoothly instead of reshuffling them.
-        gamma_a = stream(seed, run, "conversion-a", key).standard_gamma(posterior.alpha, size=n)
-        gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(posterior.beta, size=n)
+        # The fit score is uncertain too: one fit per draw, which moves that
+        # draw's prior mean (and so the beta parameter of its posterior).
+        fit_draws = sample_fit(
+            shrinkage.shrunk, fit_sd, config, stream(seed, run, "fit", key), n
+        )
+        prior_draws = prior_mean_conversion(
+            posterior.base_conversion,
+            price,
+            fit_draws,
+            config,
+            posterior.format_factor,
+            posterior.segment_factor,
+        )
+        alpha, beta = beta_parameters(prior_draws, posterior.own_viewers, posterior.own_sales, config)
+        beta = np.broadcast_to(np.asarray(beta, dtype=float), (n,))
+        gamma_a = stream(seed, run, "conversion-a", key).standard_gamma(alpha, size=n)
+        gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(beta)
         conversion = gamma_a / (gamma_a + gamma_b)
         rng = stream(seed, run, "sales", key)
         expected_sales = reach * conversion
@@ -256,7 +278,8 @@ def simulate_product(
         price=price,
         price_source=price_source,
         posterior=posterior,
-        audience_reach_centre=audience_centre,
+        fit=shrinkage,
+        fit_sd=fit_sd,
         segment_share_used=share_used,
         segment_multiplier=share_multiplier,
         reach_centre=centre,
@@ -294,19 +317,32 @@ def rank_simulations(
 ) -> List[ProductSimulation]:
     """Order simulations by the configured ranking metric, best first.
 
-    Ties are broken by expected revenue per creator-hour. For the default
-    metric (chance of a first sale) a tie means agreement to
-    ``ranking_tie_decimals`` decimals. Infeasible products always go last.
+    For the default metric (chance of a first sale) there is a near-tie guard:
+    take the best remaining product, group with it every product whose chance
+    is within ``ranking_near_tie`` (2 points) of it, and order that group by
+    expected revenue. Then repeat with what is left. So a small edge in the
+    chance of a sale cannot outrank a much larger expected revenue.
+
+    Remaining ties are broken by expected revenue per creator-hour. Infeasible
+    products always go last.
     """
     metric = config.ranking_metric
+    feasible = [sim for sim in sims if sim.feasible]
+    infeasible = sorted((sim for sim in sims if not sim.feasible), key=lambda s: s.product.name)
 
-    def key(sim: ProductSimulation):
-        value = metric_value(sim, metric)
-        if metric == "p_sale":
-            value = round(value, config.ranking_tie_decimals)
-        return (not sim.feasible, -value, -sim.revenue_per_hour, sim.product.name)
+    if metric != "p_sale":
+        feasible.sort(key=lambda s: (-metric_value(s, metric), -s.revenue_per_hour, s.product.name))
+        return feasible + infeasible
 
-    return sorted(sims, key=key)
+    remaining = sorted(feasible, key=lambda s: (-s.p_sale, -s.revenue_per_hour, s.product.name))
+    ranked: List[ProductSimulation] = []
+    while remaining:
+        threshold = remaining[0].p_sale - config.ranking_near_tie
+        group = [s for s in remaining if s.p_sale >= threshold]
+        remaining = [s for s in remaining if s.p_sale < threshold]
+        group.sort(key=lambda s: (-s.expected_revenue, -s.revenue_per_hour, s.product.name))
+        ranked.extend(group)
+    return ranked + infeasible
 
 
 def resimulate_winners(

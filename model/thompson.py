@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
-from .conversion import ConversionPosterior
+from .conversion import ConversionPosterior, price_factor
 from .priors import DEFAULT_CONFIG, ModelConfig
 
 
@@ -82,8 +82,8 @@ class ThompsonSampler:
 
         ``arms`` is a list of names (hooks at the launch price) or dicts like
         ``{"name": "$39", "price": 39}`` (price points). An arm at a different
-        price starts from the launch conversion rescaled by the price
-        elasticity. Prior strength is the launch posterior's strength, capped
+        price starts from the launch conversion rescaled by the (clipped)
+        price multiplier. Prior strength is the launch posterior's strength, capped
         at ``thompson_max_prior_views`` pseudo-views so data can move it.
         """
         strength = min(posterior.alpha + posterior.beta, config.thompson_max_prior_views)
@@ -94,7 +94,9 @@ class ThompsonSampler:
             else:
                 name = str(spec["name"])
                 price = float(spec.get("price") or launch_price)
-            conversion = posterior.mean * (price / launch_price) ** (-config.price_elasticity)
+            conversion = posterior.mean * float(
+                price_factor(price, config) / price_factor(launch_price, config)
+            )
             conversion = min(max(conversion, 1e-9), 0.5)
             click_rate = max(
                 config.thompson_prior_click_rate,

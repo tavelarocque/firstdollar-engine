@@ -15,7 +15,12 @@ Or from a shell::
 Every assumption lives in model/priors.py.
 """
 
-from .calibration import calibrate, format_calibration_table, suggest_typical_reach
+from .calibration import (
+    calibrate,
+    calibration_summary,
+    format_calibration_table,
+    suggest_typical_reach,
+)
 from .conversion import ConversionPosterior, conversion_posterior, shrinkage_weight
 from .portfolio import PairResult, best_pair, evaluate_pair, kelly_time_split, rank_pairs, simulate_pair
 from .priors import DEFAULT_CONFIG, MODEL_VERSION, ModelConfig
@@ -38,6 +43,7 @@ __all__ = [
     "ThompsonSampler",
     "best_pair",
     "calibrate",
+    "calibration_summary",
     "conversion_posterior",
     "evaluate_pair",
     "format_calibration_table",

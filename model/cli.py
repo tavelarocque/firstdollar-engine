@@ -4,8 +4,10 @@
     python -m model calibrate [--suggest]
 
 ``run`` prints the plain-text summary by default. With ``--json`` it prints only
-the JSON document (which also contains the summary), so another program can
-shell out and parse stdout.
+the full JSON document: tickets with their drivers and fan chart data, the
+best pair, the winner's curse check, the calibration summary and the text
+summary. Nothing else goes to stdout, so the report and the platform can shell
+out and parse it.
 """
 
 from __future__ import annotations
@@ -50,7 +52,12 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="simulate the candidate products in a profile")
     run.add_argument("profile", help="path to a profile JSON file (see model/schema.md)")
     run.add_argument("--seed", type=int, default=None, help="fixed seed for reproducible output")
-    run.add_argument("--json", action="store_true", help="print the JSON document instead of the summary")
+    run.add_argument(
+        "--json",
+        action="store_true",
+        help="print the full output as JSON (tickets with drivers and fan chart data, "
+        "best pair, winner's curse check, calibration summary) instead of the text summary",
+    )
     run.add_argument("--out", default=None, help="also write the JSON document to this file")
     run.add_argument("--draws", type=int, default=None, help="Monte Carlo draws per product")
     run.add_argument("--promotions", type=float, default=None, help="planned promotion posts")
@@ -85,7 +92,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         except ProfileError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        report = run_model(profile, _config_from_args(args), seed=args.seed)
+        report = run_model(
+            profile,
+            _config_from_args(args),
+            seed=args.seed,
+            include_calibration=bool(args.json or args.out),
+        )
         document = json.dumps(report, indent=2)
         if args.out:
             with open(args.out, "w", encoding="utf-8") as handle:

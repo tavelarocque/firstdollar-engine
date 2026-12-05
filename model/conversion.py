@@ -1,15 +1,17 @@
 """Conversion prior and empirical Bayes shrinkage.
 
-Conversion means purchases per unit of reach (per viewer of the promotion
-posts). The prior mean comes from Stan's tier revenue figures, interpolated smoothly
-in log10(followers) between tier midpoints; the creator's own past sales pull the estimate toward their own rate in proportion to how much
-data they have.
+Conversion means purchases per viewer of the promotion posts. The prior mean
+comes from Stan's tier revenue figures, interpolated smoothly in
+log10(followers) between tier midpoints, then adjusted by a small set of
+multipliers (price, fit, format, segment) whose stack is clipped. The creator's
+own past sales pull the estimate toward their own rate in proportion to how
+much data they have.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -85,17 +87,121 @@ def base_conversion(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
     return sales_per_month / typical_reach(followers, config)
 
 
-def price_factor(price: ArrayLike, config: ModelConfig) -> ArrayLike:
-    """Conversion multiplier for a price relative to the $67 anchor."""
+def raw_price_factor(price: ArrayLike, config: ModelConfig) -> ArrayLike:
+    """Unclipped price multiplier: (price / anchor) ** (-elasticity)."""
     return (np.asarray(price, dtype=float) / config.overall_avg_per_sale) ** (
         -config.price_elasticity
     )
+
+
+def price_factor(price: ArrayLike, config: ModelConfig) -> ArrayLike:
+    """Conversion multiplier for a price relative to the $67 anchor.
+
+    Clipped to ``price_multiplier_clip``: outside the price range Stan's data
+    covers, a cheaper price is not assumed to convert better (and a dearer one
+    not worse), so underpricing cannot buy conversion without limit.
+    """
+    low, high = config.price_multiplier_clip
+    return np.clip(raw_price_factor(price, config), low, high)
+
+
+@dataclass(frozen=True)
+class FitShrinkage:
+    """How one fit score was shrunk toward its group mean."""
+
+    raw: float
+    sd: float
+    target: float
+    target_source: str
+    group_size: int
+    tau: float
+    tau_floored: bool
+    k: float
+    shrunk: float
+    sd_after: float
+
+
+def shrink_fits(candidates: Sequence[Any], config: ModelConfig) -> Dict[str, FitShrinkage]:
+    """Shrink every candidate's fit score toward its group mean.
+
+    Smith and Winkler (2006): fit_shrunk = m + k x (fit - m) with
+    k = tau^2 / (tau^2 + sd^2).
+
+    m is the mean fit of the candidates of the same product type when there
+    are at least ``fit_shrink_min_group`` of them; otherwise the fallback
+    (the mean of all candidates, or 0.5, per ``fit_shrink_fallback``). A lone
+    candidate always shrinks toward 0.5.
+
+    tau^2 is the sample variance of the fit scores across all candidates minus
+    their average noise variance, floored at ``fit_shrink_tau_floor`` squared.
+
+    Each candidate needs ``name``, ``type``, ``fit_score`` and ``fit_sd``
+    (None means the default sd). Returns a dict keyed by candidate name.
+    """
+    fits = np.array([c.fit_score for c in candidates], dtype=float)
+    sds = np.array(
+        [config.fit_sd_default if c.fit_sd is None else c.fit_sd for c in candidates], dtype=float
+    )
+    floor = config.fit_shrink_tau_floor**2
+    estimate = float(np.var(fits, ddof=1) - np.mean(sds**2)) if len(fits) >= 2 else -np.inf
+    tau2 = max(estimate, floor)
+    tau_floored = estimate <= floor
+
+    result: Dict[str, FitShrinkage] = {}
+    for candidate, fit, sd in zip(candidates, fits, sds):
+        group = [c.fit_score for c in candidates if c.type == candidate.type]
+        if len(group) >= config.fit_shrink_min_group:
+            target, source = float(np.mean(group)), "the mean of the %d %s candidates" % (len(group), candidate.type)
+        elif config.fit_shrink_fallback == "all" and len(fits) >= 2:
+            target, source = float(fits.mean()), "the mean of all %d candidates" % len(fits)
+        else:
+            target, source = float(config.fit_neutral), "the neutral fit"
+        if not config.fit_shrinkage or sd <= 0:
+            k = 1.0
+        else:
+            k = tau2 / (tau2 + sd**2)
+        result[candidate.name] = FitShrinkage(
+            raw=float(fit),
+            sd=float(sd),
+            target=target,
+            target_source=source,
+            group_size=len(group),
+            tau=float(np.sqrt(tau2)),
+            tau_floored=bool(tau_floored),
+            k=float(k),
+            shrunk=float(target + k * (fit - target)),
+            sd_after=float(sd * np.sqrt(k)),
+        )
+    return result
 
 
 def fit_factor(fit_score: ArrayLike, config: ModelConfig) -> ArrayLike:
     """Map a fit score in [0, 1] linearly onto the fit multiplier range."""
     low, high = config.fit_multiplier_range
     return low + (high - low) * np.clip(np.asarray(fit_score, dtype=float), 0.0, 1.0)
+
+
+def sample_fit(
+    mean: ArrayLike, sd: float, config: ModelConfig, rng: np.random.Generator, size: int
+) -> ArrayLike:
+    """Draw fit scores from a beta distribution with the given mean and sd.
+
+    Beta(mean x nu, (1 - mean) x nu) with nu = mean x (1 - mean) / sd^2 - 1.
+    The sd is capped at ``fit_sd_max_share`` of its largest possible value so
+    the distribution stays single-peaked. With sd = 0, or a mean of exactly 0
+    or 1, there is nothing to sample and the mean is returned as is. ``mean``
+    may be an array of length ``size`` (one creator per element).
+    """
+    mean_array = np.asarray(mean, dtype=float)
+    spread_limit = np.sqrt(mean_array * (1.0 - mean_array))
+    if sd <= 0 or np.all(spread_limit <= 0):
+        return mean
+    safe_limit = np.where(spread_limit > 0, spread_limit, 1.0)
+    used_sd = np.minimum(sd, config.fit_sd_max_share * safe_limit)
+    nu = safe_limit**2 / used_sd**2 - 1.0
+    inside = np.clip(mean_array, 1e-9, 1.0 - 1e-9)
+    draws = rng.beta(inside * nu, (1.0 - inside) * nu, size=size)
+    return np.where(spread_limit > 0, draws, mean_array)
 
 
 def format_factor(product_type: Optional[str], config: ModelConfig) -> float:
@@ -105,22 +211,100 @@ def format_factor(product_type: Optional[str], config: ModelConfig) -> float:
     return float(config.format_conversion_multiplier.get(product_type, 1.0))
 
 
+def segment_multiplier(share, config: ModelConfig):
+    """Conversion multiplier for a target segment: floored share x relevance.
+
+    A product is shown to the whole audience but only its target segment is in
+    the market for it, so sales per viewer scale with the segment's share. The
+    relevance factor says how much likelier a viewer inside the segment is to
+    buy than the average viewer. ``share`` may be None (unknown segment), in
+    which case the neutral share 1 / relevance is used and the multiplier is
+    1.0. Works on arrays too. Returns (share used, multiplier).
+    """
+    if share is None:
+        used = 1.0 / config.segment_relevance_factor
+    else:
+        used = np.clip(np.asarray(share, dtype=float), config.segment_share_floor, 1.0)
+        if used.ndim == 0:
+            used = float(used)
+    return used, used * config.segment_relevance_factor
+
+
+def clip_adjustment(factors: Dict[str, ArrayLike], config: ModelConfig) -> ArrayLike:
+    """Factor that pulls the stacked multipliers back inside the allowed band.
+
+    The product of the multipliers named in ``config.clipped_multipliers`` is
+    clipped to ``config.multiplier_clip``. Returns clipped / raw: 1.0 when the
+    stack is inside the band, below 1 when it was too high, above 1 when it
+    was too low.
+    """
+    group = np.asarray(1.0)
+    for name in config.clipped_multipliers:
+        group = group * np.asarray(factors[name], dtype=float)
+    low, high = config.multiplier_clip
+    return np.clip(group, low, high) / group
+
+
 def prior_mean_conversion(
     tier_base: ArrayLike,
     price: ArrayLike,
     fit_score: ArrayLike,
     config: ModelConfig,
     format_multiplier: ArrayLike = 1.0,
+    segment_factor: ArrayLike = 1.0,
 ) -> ArrayLike:
-    """Prior mean conversion: base x price factor x fit factor x format factor, clipped."""
+    """Prior mean conversion per viewer of the promotion posts.
+
+    base x price factor x fit factor x format factor x segment factor, with the
+    stacked multipliers clipped (see ``clip_adjustment``) and the result kept
+    inside the numerical conversion bounds.
+    """
+    factors = {
+        "price": price_factor(price, config),
+        "fit": fit_factor(fit_score, config),
+        "format": np.asarray(format_multiplier, dtype=float),
+        "segment": np.asarray(segment_factor, dtype=float),
+    }
+    mean = np.asarray(tier_base, dtype=float) * clip_adjustment(factors, config)
+    for value in factors.values():
+        mean = mean * value
     low, high = config.conversion_bounds
-    mean = (
-        np.asarray(tier_base, dtype=float)
-        * price_factor(price, config)
-        * fit_factor(fit_score, config)
-        * np.asarray(format_multiplier, dtype=float)
-    )
     return np.clip(mean, low, high)
+
+
+def own_sales_at_price(
+    past_sales: Optional[PastSales], price: float, config: ModelConfig
+) -> Tuple[float, float]:
+    """The creator's own evidence as (viewers, sales), rescaled to this price.
+
+    If past_sales carries an avg_price, the observed sales are rescaled with
+    the same (clipped) price multiplier the prior uses, so cheap past sales do
+    not overstate demand for an expensive product. Returns (0, 0) when there
+    is no history.
+    """
+    if past_sales is None or past_sales.viewers <= 0:
+        return 0.0, 0.0
+    viewers = float(past_sales.viewers)
+    sales = float(past_sales.count)
+    if past_sales.avg_price:
+        sales *= float(price_factor(price, config) / price_factor(past_sales.avg_price, config))
+    return viewers, min(sales, viewers)
+
+
+def beta_parameters(
+    prior_mean: ArrayLike, own_viewers: float, own_sales: float, config: ModelConfig
+) -> Tuple[ArrayLike, ArrayLike]:
+    """Beta posterior parameters (alpha, beta) for a prior mean and own data.
+
+    The prior holds k pseudo-sales, which is m = k / prior mean pseudo-viewers:
+    Beta(k, m - k). Own data adds its sales and its non-buying viewers.
+    ``prior_mean`` may be an array (one value per Monte Carlo draw).
+    """
+    pseudo_sales = float(config.prior_pseudo_sales)
+    pseudo_viewers = pseudo_sales / np.asarray(prior_mean, dtype=float)
+    alpha = pseudo_sales + own_sales
+    beta = pseudo_viewers - pseudo_sales + (own_viewers - own_sales)
+    return alpha, beta
 
 
 def shrinkage_weight(own_viewers: float, pseudo_viewers: float) -> float:
@@ -139,8 +323,12 @@ class ConversionPosterior:
     typical_reach: float
     base_conversion: float
     price_factor: float
+    price_factor_unclipped: float
     fit_factor: float
     format_factor: float
+    segment_factor: float
+    stacked_multiplier: float
+    clip_factor: float
     prior_mean: float
     pseudo_sales: float
     pseudo_viewers: float
@@ -163,40 +351,41 @@ def conversion_posterior(
     past_sales: Optional[PastSales],
     config: ModelConfig,
     product_type: Optional[str] = None,
+    segment_factor: float = 1.0,
 ) -> ConversionPosterior:
     """Build the Beta posterior over conversion for one product.
 
-    The prior is worth a fixed number of pseudo-sales k (default 5), which is
-    m = k / p0 pseudo-viewers where p0 is the prior mean for this product:
-    Beta(k, m - k). Own data adds ``sales`` successes out of ``viewers``
-    trials, so the posterior mean is w x own rate + (1 - w) x p0 with
-    w = n / (n + m).
+    Conversion is per viewer of the promotion posts. The prior mean p0 is the
+    base rate for the follower count times the price, fit, format and segment
+    multipliers, with the stack of fit x format x segment clipped to the
+    configured band.
 
-    If past_sales carries an avg_price, the observed sales are first rescaled
-    to this product's price with the same elasticity the prior uses, so cheap
-    past sales do not overstate demand for an expensive product.
+    The prior is worth a fixed number of pseudo-sales k (default 5), which is
+    m = k / p0 pseudo-viewers: Beta(k, m - k). Own data adds ``sales``
+    successes out of ``viewers`` trials, so the posterior mean is
+    w x own rate + (1 - w) x p0 with w = n / (n + m).
     """
     tier = tier_for_followers(followers)
     base = float(base_conversion(followers, config))
-    p_factor = float(price_factor(price, config))
-    f_factor = float(fit_factor(fit_score, config))
-    fmt_factor = format_factor(product_type, config)
-    p0 = float(prior_mean_conversion(base, price, fit_score, config, fmt_factor))
+    factors = {
+        "price": float(price_factor(price, config)),
+        "fit": float(fit_factor(fit_score, config)),
+        "format": format_factor(product_type, config),
+        "segment": float(segment_factor),
+    }
+    stacked = 1.0
+    for name in config.clipped_multipliers:
+        stacked *= factors[name]
+    clip = float(clip_adjustment(factors, config))
+    p0 = float(
+        prior_mean_conversion(base, price, fit_score, config, factors["format"], segment_factor)
+    )
     pseudo_sales = float(config.prior_pseudo_sales)
     m = pseudo_sales / p0
-    alpha = pseudo_sales
-    beta = m - pseudo_sales
-
-    own_viewers = 0.0
-    own_sales = 0.0
-    if past_sales is not None and past_sales.viewers > 0:
-        own_viewers = float(past_sales.viewers)
-        own_sales = float(past_sales.count)
-        if past_sales.avg_price:
-            own_sales *= (price / past_sales.avg_price) ** (-config.price_elasticity)
-        own_sales = min(own_sales, own_viewers)
-        alpha += own_sales
-        beta += own_viewers - own_sales
+    own_viewers, own_sales = own_sales_at_price(past_sales, price, config)
+    alpha, beta = beta_parameters(p0, own_viewers, own_sales, config)
+    alpha, beta = float(alpha), float(beta)
+    p_factor, f_factor, fmt_factor = factors["price"], factors["fit"], factors["format"]
 
     return ConversionPosterior(
         tier=tier,
@@ -204,8 +393,12 @@ def conversion_posterior(
         typical_reach=float(typical_reach(followers, config)),
         base_conversion=base,
         price_factor=p_factor,
+        price_factor_unclipped=float(raw_price_factor(price, config)),
         fit_factor=f_factor,
         format_factor=fmt_factor,
+        segment_factor=float(segment_factor),
+        stacked_multiplier=stacked,
+        clip_factor=clip,
         prior_mean=p0,
         pseudo_sales=pseudo_sales,
         pseudo_viewers=m,

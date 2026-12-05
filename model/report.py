@@ -8,7 +8,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from . import priors
-from .conversion import revenue_anchor, tier_for_followers, tier_label
+from .calibration import calibration_summary
+from .conversion import fit_factor, revenue_anchor, tier_for_followers, tier_label
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
@@ -67,6 +68,166 @@ def _key_risk(sim: ProductSimulation, p_sale: float, p_capacity: float, hours: f
             "data yet, so the range is wide." % (100 * (1 - sim.posterior.weight_on_own_data))
         )
     return "Reach varies a lot from post to post (sigma %.2f), which drives the range." % sim.reach_sigma
+
+
+def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
+    """Waterfall from the base rate to the final conversion rate for a product.
+
+    Rates are purchases per viewer of the promotion posts. The base rate times
+    every step's ``value`` equals ``final_rate`` (the posterior mean the
+    simulation is centred on). Each step carries ``rate_after`` so the chart
+    can be drawn without redoing the arithmetic.
+    """
+    post = sim.posterior
+    product = sim.product
+    anchor = config.overall_avg_per_sale
+    low, high = config.multiplier_clip
+
+    price_low, price_high = config.price_multiplier_clip
+    if abs(sim.price - anchor) < 0.005:
+        price_reason = "Priced at the $%.0f anchor: no price effect." % anchor
+    elif post.price_factor < post.price_factor_unclipped - 1e-9:
+        price_reason = (
+            "Priced at $%s: the price effect is capped at x%g (it would be x%.2f). Stan's "
+            "averages do not go this low, so a cheaper price is not assumed to convert better."
+            % ("{:,.0f}".format(sim.price), price_high, post.price_factor_unclipped)
+        )
+    elif post.price_factor > post.price_factor_unclipped + 1e-9:
+        price_reason = (
+            "Priced at $%s: the price effect is floored at x%g (it would be x%.2f). Stan's "
+            "averages do not go this high."
+            % ("{:,.0f}".format(sim.price), price_low, post.price_factor_unclipped)
+        )
+    else:
+        price_reason = "Priced at $%s, %s the $%.0f anchor: %s products convert %s often (elasticity %s)." % (
+            "{:,.0f}".format(sim.price),
+            "below" if sim.price < anchor else "above",
+            anchor,
+            "cheaper" if sim.price < anchor else "dearer",
+            "more" if sim.price < anchor else "less",
+            "%g" % config.price_elasticity,
+        )
+
+    fit = sim.fit
+    raw_fit_factor = float(fit_factor(fit.raw, config))
+    if fit.raw == 0.5:
+        fit_reason = "Interview fit score 0.50, give or take %.2f: neutral." % fit.sd
+    else:
+        fit_reason = "Interview fit score %.2f, give or take %.2f (0.5 is neutral): %s." % (
+            fit.raw,
+            fit.sd,
+            "a strong match between this person and this product"
+            if fit.raw > 0.5
+            else "a weak match between this person and this product",
+        )
+    if not config.fit_shrinkage:
+        shrink_reason = "Fit shrinkage is switched off."
+    elif fit.k >= 1.0:
+        shrink_reason = "The fit score is given as certain (sd 0), so it is not shrunk."
+    elif abs(fit.shrunk - fit.raw) < 5e-4:
+        shrink_reason = "The fit score already sits at %s (%.2f): nothing to shrink." % (
+            fit.target_source, fit.target,
+        )
+    else:
+        shrink_reason = (
+            "Fit %.2f shrunk to %.2f, toward %s (%.2f), keeping %.0f%% of the gap: a score is a "
+            "noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
+            % (fit.raw, fit.shrunk, fit.target_source, fit.target, 100 * fit.k)
+        )
+
+    units = priors.STAN_UNITS_SOLD_2025.get(product.type)
+    if post.format_factor == 1.0:
+        format_reason = "No adjustment for the %s format (Stan publishes no unit count for it)." % product.type
+    elif units:
+        format_reason = "Format demand: %ss sold %s units on Stan in 2025, %s the average of the formats with data." % (
+            product.type,
+            "{:,.0f}".format(units),
+            "above" if post.format_factor > 1 else "below",
+        )
+    else:
+        format_reason = "Format demand multiplier for the %s format." % product.type
+
+    share = profile.segment_share(product.target_segment)
+    relevance = "%g" % config.segment_relevance_factor
+    if share is None:
+        segment_reason = "Segment share unknown for %r: treated as neutral." % product.target_segment
+    elif share < config.segment_share_floor:
+        segment_reason = "Targets %s: %.0f%% of the audience, floored at %.0f%%, x relevance %s." % (
+            product.target_segment,
+            100 * share,
+            100 * config.segment_share_floor,
+            relevance,
+        )
+    else:
+        segment_reason = "Targets %s: %.0f%% of the audience x relevance %s." % (
+            product.target_segment,
+            100 * share,
+            relevance,
+        )
+
+    stack_label = " x ".join(config.clipped_multipliers)
+    unclipped = post.base_conversion * post.price_factor * post.fit_factor * post.format_factor * post.segment_factor
+    clip_value = post.prior_mean / unclipped
+    if abs(clip_value - 1.0) < 1e-9:
+        clip_reason = "Stacked %s multiplier %.2f is inside the %g to %g band: no adjustment." % (
+            stack_label, post.stacked_multiplier, low, high,
+        )
+    elif clip_value < 1.0:
+        clip_reason = "Stacked %s multiplier %.2f is above the cap of %g: capped." % (
+            stack_label, post.stacked_multiplier, high,
+        )
+    else:
+        clip_reason = "Stacked %s multiplier %.2f is below the floor of %g: lifted to the floor." % (
+            stack_label, post.stacked_multiplier, low,
+        )
+
+    past = profile.past_sales
+    if past is None or post.own_viewers <= 0:
+        own_reason = "No own sales data yet: the estimate is the prior."
+    else:
+        rescaled = ""
+        if past.avg_price:
+            rescaled = " at $%s, worth %.2f sales at this price" % (
+                "{:,.0f}".format(past.avg_price),
+                post.own_sales,
+            )
+        own_reason = "Own history: %g sales from %s viewers%s (weight %.0f%% against the prior)." % (
+            past.count,
+            "{:,.0f}".format(past.viewers),
+            rescaled,
+            100 * post.weight_on_own_data,
+        )
+
+    raw_steps = [
+        ("price", "Price", post.price_factor, price_reason),
+        ("fit", "Fit", raw_fit_factor, fit_reason),
+        ("fit_shrinkage", "Fit shrinkage", post.fit_factor / raw_fit_factor, shrink_reason),
+        ("format", "Format demand", post.format_factor, format_reason),
+        ("segment", "Target segment", post.segment_factor, segment_reason),
+        ("clip", "Multiplier clip", clip_value, clip_reason),
+        ("own_data", "Own sales data", post.mean / post.prior_mean, own_reason),
+    ]
+    steps = []
+    rate = post.base_conversion
+    for key, label, value, reason in raw_steps:
+        rate *= value
+        steps.append(
+            {"key": key, "label": label, "value": float(value), "rate_after": float(rate), "reason": reason}
+        )
+    return {
+        "unit": "purchases per viewer of the promotion posts",
+        "base_rate": float(post.base_conversion),
+        "base_reason": "Stan average of $%s per month at %s followers, divided by the $%.0f average sale and a typical reach of %s viewers."
+        % (
+            "{:,.0f}".format(post.revenue_anchor),
+            "{:,.0f}".format(profile.audience.followers),
+            anchor,
+            "{:,.0f}".format(post.typical_reach),
+        ),
+        "steps": steps,
+        "final_rate": float(post.mean),
+        "clipped": bool(abs(clip_value - 1.0) >= 1e-9),
+    }
 
 
 def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
@@ -129,7 +290,18 @@ def build_ticket(
         "target_segment": sim.product.target_segment,
         "segment_share": profile.segment_share(sim.product.target_segment),
         "thesis": sim.product.thesis,
-        "fit_score": sim.product.fit_score,
+        "fit_score": round(sim.fit.raw, 4),
+        "fit_sd": round(sim.fit.sd, 4),
+        "fit_source": sim.product.fit_source,
+        "fit_shrinkage": {
+            "shrunk": round(sim.fit.shrunk, 4),
+            "sd_after": round(sim.fit.sd_after, 4),
+            "target": round(sim.fit.target, 4),
+            "target_source": sim.fit.target_source,
+            "weight_on_score": round(sim.fit.k, 4),
+            "tau": round(sim.fit.tau, 4),
+            "tau_floored": sim.fit.tau_floored,
+        },
         "feasible": sim.feasible,
         "price": _money(sim.price),
         "price_source": sim.price_source,
@@ -147,10 +319,8 @@ def build_ticket(
         "capacity": sim.capacity,
         "p_capacity_binds": _prob(p_capacity),
         "reach": {
-            "audience_centre": round(sim.audience_reach_centre, 1),
-            "segment_share_used": round(sim.segment_share_used, 4),
-            "segment_multiplier": round(sim.segment_multiplier, 4),
             "centre": round(sim.reach_centre, 1),
+            "effective_centre": round(sim.effective_reach_centre, 1),
             "sigma": round(sim.reach_sigma, 4),
             "p10": round(float(reach_p10), 1),
             "p50": round(float(reach_p50), 1),
@@ -162,8 +332,13 @@ def build_ticket(
             "typical_reach": round(post.typical_reach, 1),
             "base_conversion": _rate(post.base_conversion),
             "price_factor": round(post.price_factor, 4),
+            "price_factor_unclipped": round(post.price_factor_unclipped, 4),
             "fit_factor": round(post.fit_factor, 4),
             "format_factor": round(post.format_factor, 4),
+            "segment_share_used": round(sim.segment_share_used, 4),
+            "segment_factor": round(post.segment_factor, 4),
+            "stacked_multiplier": round(post.stacked_multiplier, 4),
+            "clip_factor": round(post.clip_factor, 4),
             "prior_mean": _rate(post.prior_mean),
             "prior_pseudo_sales": post.pseudo_sales,
             "prior_pseudo_viewers": round(post.pseudo_viewers, 1),
@@ -172,6 +347,7 @@ def build_ticket(
             "alpha": _rate(post.alpha),
             "beta": _rate(post.beta),
         },
+        "drivers": build_drivers(sim, profile, config),
         "key_risk": _key_risk(sim, p_sale, p_capacity, mean_hours, budget),
         "notes": notes,
         "fan_chart": {
@@ -219,9 +395,18 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "promo_view_correlation": config.promo_view_correlation,
         "price_anchor": config.overall_avg_per_sale,
         "price_elasticity": config.price_elasticity,
+        "price_multiplier_clip": list(config.price_multiplier_clip),
+        "fit_shrinkage": config.fit_shrinkage,
+        "fit_shrink_fallback": config.fit_shrink_fallback,
+        "fit_shrink_min_group": config.fit_shrink_min_group,
+        "fit_shrink_tau_floor": config.fit_shrink_tau_floor,
+        "ranking_near_tie": config.ranking_near_tie,
+        "fit_sd_default": config.fit_sd_default,
         "segment_relevance_factor": config.segment_relevance_factor,
         "segment_share_floor": config.segment_share_floor,
         "format_conversion_multiplier": dict(config.format_conversion_multiplier),
+        "multiplier_clip": list(config.multiplier_clip),
+        "clipped_multipliers": list(config.clipped_multipliers),
         "fit_multiplier_range": list(config.fit_multiplier_range),
         "prior_pseudo_sales": config.prior_pseudo_sales,
         "tier_typical_monthly_reach": dict(config.tier_typical_monthly_reach),
@@ -293,7 +478,10 @@ def build_report(
         "n_draws": config.n_draws,
         "horizon_days": config.fan_days,
         "ranking_metric": config.ranking_metric,
-        "ranking_tie_break": "ev_per_hour",
+        "ranking_near_tie": config.ranking_near_tie if config.ranking_metric == "p_sale" else None,
+        "ranking_tie_break": "ev within the near-tie band, then ev_per_hour"
+        if config.ranking_metric == "p_sale"
+        else "ev_per_hour",
         "rank_basis": "selection_run",
         "creator": profile.creator,
         "audience": {
@@ -369,8 +557,14 @@ def format_summary(report: Dict[str, Any]) -> str:
         ),
         "First %d days, %s draws per product, seed %s"
         % (report["horizon_days"], "{:,}".format(report["n_draws"]), report["seed"]),
-        "Ranked by %s; ties broken by revenue per creator-hour"
-        % RANKING_LABELS[report["ranking_metric"]],
+        "Ranked by %s; %s"
+        % (
+            RANKING_LABELS[report["ranking_metric"]],
+            "within %g points the higher expected revenue goes first"
+            % (100 * report["ranking_near_tie"])
+            if report.get("ranking_near_tie")
+            else "ties broken by revenue per creator-hour",
+        ),
         "",
     ]
     for ticket in report["tickets"]:
@@ -484,11 +678,16 @@ def run_model(
     profile: Profile,
     config: ModelConfig = DEFAULT_CONFIG,
     seed: Optional[int] = None,
+    include_calibration: bool = False,
 ) -> Dict[str, Any]:
     """Run the whole engine on a profile and return the output document.
 
+    With ``include_calibration`` the document also carries the calibration
+    summary under ``calibration`` (the CLI's JSON output always does).
+
     Tickets are ordered by ``config.ranking_metric`` (default: chance of at
-    least one sale), ties broken by revenue per creator-hour. Pass a seed
+    least one sale, where products within 2 points of the leader are ordered
+    by expected revenue). Pass a seed
     for reproducible output; without one a random seed is chosen and recorded
     in the report so the run can be repeated.
     """
@@ -501,4 +700,7 @@ def run_model(
     sims = simulate_profile(profile, config, seed)
     fresh = resimulate_winners(profile, sims, config, seed)
     pairs = rank_pairs(sims, config)
-    return build_report(profile, sims, pairs, config, seed, fresh)
+    report = build_report(profile, sims, pairs, config, seed, fresh)
+    if include_calibration:
+        report["calibration"] = calibration_summary(config)
+    return report

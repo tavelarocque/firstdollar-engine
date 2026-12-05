@@ -27,8 +27,10 @@ TYPES = ["download", "course", "meeting", "membership", "webinar", "community"]
 def test_report_is_sorted_by_chance_of_first_sale_and_json_serialisable():
     report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
     assert report["ranking_metric"] == "p_sale"
-    chances = [round(selection(ticket)["p_at_least_one_sale"], 2) for ticket in report["tickets"]]
-    assert chances == sorted(chances, reverse=True)
+    assert report["ranking_near_tie"] == 0.02
+    chances = [selection(ticket)["p_at_least_one_sale"] for ticket in report["tickets"]]
+    assert all(a >= b - 0.02 for a, b in zip(chances, chances[1:])), "ordered, up to the near-tie band"
+    assert chances[0] >= max(chances) - 0.02
     assert [ticket["rank"] for ticket in report["tickets"]] == [1, 2, 3, 4, 5]
     assert json.loads(json.dumps(report)) == report
     ticket = report["tickets"][0]
@@ -108,7 +110,9 @@ def test_cli_run_prints_summary_and_writes_json(tmp_path, capsys):
     assert "BEST PAIR" in printed
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written["seed"] == 42
-    assert written == run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
+    assert written == run_model(
+        load_profile(EXAMPLES / "tiny_account.json"), seed=42, include_calibration=True
+    )
 
 
 def test_cli_json_mode_prints_only_json(capsys):
@@ -165,7 +169,7 @@ def ranking_profile():
 @pytest.mark.parametrize(
     "metric, ticket_value",
     [
-        ("p_sale", lambda t: round(t["p_at_least_one_sale"], 2)),
+        ("p_sale", lambda t: round(t["p_at_least_one_sale"] / 0.04) * 0.04),
         ("ev", lambda t: t["revenue"]["mean"]),
         ("ev_per_hour", lambda t: t["revenue_per_creator_hour"]),
         ("sharpe", lambda t: t["sharpe_like"]),
@@ -189,21 +193,32 @@ def test_switching_the_metric_changes_the_winner_but_not_the_numbers():
     assert numbers(by_chance) == numbers(by_value)
 
 
-def test_ties_on_chance_of_sale_are_broken_by_revenue_per_hour():
+def test_near_ties_on_chance_of_sale_are_broken_by_expected_revenue():
     from dataclasses import replace
 
     from model.simulate import rank_simulations, simulate_product
 
-    profile = make_profile(products=[product("Kit A"), product("Kit B"), product("Kit C")])
-    a, b, c = (simulate_product(profile, cand, ModelConfig(), seed=5) for cand in profile.candidates)
-    slow = replace(a, p_sale=0.744, hours=a.hours * 4)   # shows as 74%, poor pay per hour
-    quick = replace(b, p_sale=0.736)                     # shows as 74%, better pay per hour
-    clear_winner = replace(c, p_sale=0.80, hours=c.hours * 10)
-    ranked = rank_simulations([slow, quick, clear_winner], ModelConfig())
-    assert [s.product.name for s in ranked] == ["Kit C", "Kit B", "Kit A"]
-    assert quick.revenue_per_hour > slow.revenue_per_hour
-    exact = rank_simulations([slow, quick, clear_winner], ModelConfig(ranking_tie_decimals=6))
-    assert [s.product.name for s in exact] == ["Kit C", "Kit A", "Kit B"]
+    profile = make_profile(products=[product("Kit %s" % c) for c in "ABCD"])
+    a, b, c, d = (simulate_product(profile, cand, ModelConfig(), seed=5) for cand in profile.candidates)
+    leader = replace(a, p_sale=0.80, revenue=a.revenue * 1.0)       # best chance, modest revenue
+    richer = replace(b, p_sale=0.785, revenue=b.revenue * 3.0)      # 1.5 points behind, 3x the revenue
+    behind = replace(c, p_sale=0.77, revenue=c.revenue * 10.0)      # 3 points behind the leader
+    far = replace(d, p_sale=0.50, revenue=d.revenue * 50.0)
+    assert ModelConfig().ranking_near_tie == 0.02
+
+    ranked = [s.product.name for s in rank_simulations([leader, richer, behind, far], ModelConfig())]
+    assert ranked == ["Kit B", "Kit A", "Kit C", "Kit D"], (
+        "B is within 2 points of A and earns more, so it goes first; C is outside the band"
+    )
+    strict = [s.product.name for s in rank_simulations([leader, richer, behind, far], ModelConfig(ranking_near_tie=0.0))]
+    assert strict == ["Kit A", "Kit B", "Kit C", "Kit D"]
+    wide = [s.product.name for s in rank_simulations([leader, richer, behind, far], ModelConfig(ranking_near_tie=0.05))]
+    assert wide == ["Kit C", "Kit B", "Kit A", "Kit D"]
+
+    # Exact ties on both chance and revenue fall through to revenue per creator-hour.
+    slow = replace(a, p_sale=0.6, hours=a.hours * 4)
+    quick = replace(a, p_sale=0.6, product=b.product)
+    assert [s.product.name for s in rank_simulations([slow, quick], ModelConfig())] == ["Kit B", "Kit A"]
 
 
 def test_infeasible_products_rank_last_under_every_metric():
@@ -224,3 +239,117 @@ def test_cli_rank_by_flag(capsys):
     assert document["ranking_metric"] == "ev"
     means = [selection(t)["revenue"]["mean"] for t in document["tickets"]]
     assert means == sorted(means, reverse=True)
+
+
+def product_of_drivers(drivers):
+    rate = drivers["base_rate"]
+    for step in drivers["steps"]:
+        rate *= step["value"]
+    return rate
+
+
+def test_every_ticket_has_drivers_that_multiply_back_to_the_final_rate():
+    report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
+    for ticket in report["tickets"]:
+        drivers = ticket["drivers"]
+        assert [step["key"] for step in drivers["steps"]] == [
+            "price", "fit", "fit_shrinkage", "format", "segment", "clip", "own_data",
+        ]
+        assert product_of_drivers(drivers) == pytest.approx(drivers["final_rate"], rel=1e-9)
+        assert drivers["steps"][-1]["rate_after"] == pytest.approx(drivers["final_rate"], rel=1e-9)
+        assert drivers["final_rate"] == pytest.approx(ticket["conversion"]["posterior_mean"], rel=1e-5)
+        assert drivers["base_rate"] == pytest.approx(ticket["conversion"]["base_conversion"], rel=1e-5)
+        running = drivers["base_rate"]
+        for step in drivers["steps"]:
+            running *= step["value"]
+            assert step["rate_after"] == pytest.approx(running, rel=1e-9)
+            assert step["reason"] and step["label"] and step["value"] > 0
+        assert drivers["base_reason"]
+        expected_sales = drivers["final_rate"] * ticket["reach"]["centre"]
+        if ticket["capacity"] is None:
+            assert ticket["expected_sales"] == pytest.approx(expected_sales, rel=0.06)
+
+
+def test_drivers_show_the_clip_when_it_binds():
+    profile = make_profile(
+        products=[
+            product("Hit", fit=1.0, segment="Big segment"),
+            product("Miss", ptype="membership", fit=0.0, segment="Tiny segment"),
+            product("Plain", ptype="webinar", fit=0.5, segment="Segment A"),
+        ]
+    )
+    tickets = {t["name"]: t for t in run_model(profile, ModelConfig(fit_shrinkage=False), seed=1)["tickets"]}
+    steps = lambda name: {s["key"]: s for s in tickets[name]["drivers"]["steps"]}
+    assert all(steps(name)["fit_shrinkage"]["value"] == 1.0 for name in tickets)
+
+    hit = steps("Hit")
+    assert tickets["Hit"]["drivers"]["clipped"]
+    assert hit["clip"]["value"] == pytest.approx(3.0 / (1.5 * 1.422 * 1.6))
+    assert "capped" in hit["clip"]["reason"]
+    assert hit["fit"]["value"] * hit["format"]["value"] * hit["segment"]["value"] * hit["clip"]["value"] == pytest.approx(3.0)
+
+    miss = steps("Miss")
+    assert miss["clip"]["value"] > 1.0 and "floor" in miss["clip"]["reason"]
+    assert miss["fit"]["value"] * miss["format"]["value"] * miss["segment"]["value"] * miss["clip"]["value"] == pytest.approx(0.33)
+    assert "floored at 10%" in miss["segment"]["reason"]
+
+    plain = steps("Plain")
+    assert not tickets["Plain"]["drivers"]["clipped"]
+    assert all(
+        plain[key]["value"] == pytest.approx(1.0)
+        for key in ("fit", "fit_shrinkage", "format", "segment", "clip", "own_data")
+    )
+    assert "No own sales data" in plain["own_data"]["reason"]
+    for name in tickets:
+        assert product_of_drivers(tickets[name]["drivers"]) == pytest.approx(
+            tickets[name]["drivers"]["final_rate"], rel=1e-9
+        )
+
+
+def test_drivers_include_the_pull_of_own_sales_data():
+    profile = make_profile(past_sales={"count": 30, "viewers": 3_000}, products=[product("Kit", ptype="webinar")])
+    ticket = run_model(profile, seed=1)["tickets"][0]
+    own = ticket["drivers"]["steps"][-1]
+    assert own["key"] == "own_data"
+    assert own["value"] == pytest.approx(
+        ticket["conversion"]["posterior_mean"] / ticket["conversion"]["prior_mean"], rel=1e-4
+    )
+    assert own["value"] > 1.0, "a 1% own rate pulls the estimate above the prior"
+    assert "30 sales from 3,000 viewers" in own["reason"]
+
+
+def test_cli_json_prints_the_full_output_for_the_report_and_the_platform(capsys):
+    assert main(["run", str(EXAMPLES / "tiny_account.json"), "--seed", "42", "--json"]) == 0
+    captured = capsys.readouterr()
+    document = json.loads(captured.out)
+    assert captured.err == ""
+    for key in ("tickets", "best_pair", "pairs", "winners_curse", "calibration", "assumptions", "summary"):
+        assert key in document
+    for ticket in document["tickets"]:
+        assert len(ticket["drivers"]["steps"]) == 7
+        assert len(ticket["fan_chart"]["day"]) == len(ticket["fan_chart"]["p50"]) == 31
+        assert {"mean", "median", "p10", "p90"} <= set(ticket["revenue"])
+    assert set(document["best_pair"]) >= {"products", "revenue", "sharpe_like", "time_split"}
+
+    calibration = document["calibration"]
+    assert calibration["tolerance"] == 0.10
+    assert calibration["all_within_tolerance"] is True
+    assert [row["tier"] for row in calibration["tiers"]] == ["under_1k", "1k_10k", "10k_100k", "100k_plus"]
+    assert [row["stan_mean_monthly_revenue"] for row in calibration["tiers"]] == [89.0, 273.0, 666.0, 1378.0]
+    for row in calibration["tiers"]:
+        assert row["within_tolerance"] and abs(row["ratio"] - 1.0) <= 0.10
+
+
+def test_calibration_summary_is_opt_in_for_library_calls():
+    profile = load_profile(EXAMPLES / "tiny_account.json")
+    assert "calibration" not in run_model(profile, seed=1)
+    with_summary = run_model(profile, seed=1, include_calibration=True)
+    assert with_summary["calibration"]["all_within_tolerance"]
+    assert json.loads(json.dumps(with_summary)) == with_summary
+
+
+def test_close_call_example_is_a_near_tie_at_the_top():
+    report = run_model(load_profile(EXAMPLES / "tiny_account_close.json"), seed=42)
+    first, second = (selection(t)["p_at_least_one_sale"] for t in report["tickets"][:2])
+    assert abs(first - second) < 0.01
+    assert {t["name"] for t in report["tickets"][:2]} == {"Night Shift Money Reset", "Night Shift Circle"}

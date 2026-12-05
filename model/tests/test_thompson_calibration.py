@@ -30,12 +30,15 @@ def test_arms_start_from_the_launch_posterior():
 def test_price_arms_are_rescaled_by_elasticity():
     posterior = launch_posterior()
     sampler = ThompsonSampler.from_launch_posterior(
-        posterior, 51.0, [{"name": "low", "price": 25.5}, {"name": "launch", "price": 51.0}], seed=0
+        posterior,
+        51.0,
+        [{"name": "low", "price": 39.0}, {"name": "launch", "price": 51.0}, {"name": "tiny", "price": 5.0}],
+        seed=0,
     )
-    low, launch = sampler.arms["low"], sampler.arms["launch"]
-    assert low.click_rate * low.purchase_rate == pytest.approx(
-        launch.click_rate * launch.purchase_rate * 0.5 ** -0.6
-    )
+    low, launch, tiny = sampler.arms["low"], sampler.arms["launch"], sampler.arms["tiny"]
+    rate = lambda arm: arm.click_rate * arm.purchase_rate
+    assert rate(low) == pytest.approx(rate(launch) * (39 / 51) ** -0.6)
+    assert rate(tiny) == pytest.approx(rate(launch) * 1.5 / (51 / 67) ** -0.6), "price effect is clipped"
 
 
 def test_update_adds_counts_to_both_stages():
