@@ -252,7 +252,7 @@ def simulate_product(
         purchasing_power_factor=purchasing_power_factor(profile.audience, config),
         warm_network_factor=warm_conversion_factor(profile, config),
     )
-    outreach = outreach_expected_sales(profile, config) * float(outreach_scale)
+    outreach = outreach_expected_sales(profile, config, price, product.type) * float(outreach_scale)
     fit_sd = shrinkage.sd_after
     reach_model = resolve_reach(profile.audience, config)
     centre, sigma = reach_model.centre, reach_model.sigma
@@ -576,11 +576,10 @@ def outreach_scales(sims: List[ProductSimulation], config: ModelConfig = DEFAULT
     """Per-product scale on the direct outreach sales.
 
     A contact messaged about a product buys it in proportion to how well that
-    product converts. Each feasible product's conversion multiplier (its
-    conversion rate over the base rate, as in the drivers table) is divided by
-    the average multiplier across the products that fit the hours budget, so
-    the average in-budget product keeps the flat rate (60 contacts x 2% in the
-    Marcus example). With no product in budget, or when the budget does not
+    product converts. Each feasible product's conversion multiplier without
+    the price factor (price is already in the outreach rate, warm.outreach_rate)
+    is divided by the average across the products that fit the hours budget,
+    so the average in-budget product keeps the rate at its price. With no product in budget, or when the budget does not
     bind, the average runs over all feasible products. Infeasible products get
     0. ASSUMPTION: outreach sales scale one for one with the conversion
     multiplier.
@@ -590,7 +589,8 @@ def outreach_scales(sims: List[ProductSimulation], config: ModelConfig = DEFAULT
         return {sim.product.name: 0.0 for sim in sims}
 
     def multiplier(sim: ProductSimulation) -> float:
-        return sim.posterior.mean / sim.posterior.base_conversion
+        # Without the price factor: price enters outreach through the rate.
+        return sim.posterior.mean / (sim.posterior.base_conversion * sim.posterior.price_factor)
 
     pool = [sim for sim in feasible if sim.within_budget] if config.budget_binds else feasible
     pool = pool or feasible

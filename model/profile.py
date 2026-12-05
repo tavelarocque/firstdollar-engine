@@ -238,13 +238,23 @@ class WarmNetwork:
 
     ``known_personally_share`` is the share of the launch's reach who know the
     creator personally (0 to 1). ``reachable_contacts`` is how many people the
-    creator can message directly. ``source`` says where the numbers came from.
+    creator can message directly. ``close_contacts`` and
+    ``acquaintance_contacts`` optionally split them by tie strength; the rest
+    of ``reachable_contacts`` is unspecified. ``source`` says where the
+    numbers came from.
     """
 
     known_personally_share: float = 0.0
     reachable_contacts: int = 0
     source: str = "interview"
     notes: str = ""
+    close_contacts: int = 0
+    acquaintance_contacts: int = 0
+
+    @property
+    def unspecified_contacts(self) -> int:
+        """Contacts not split by tie strength."""
+        return max(0, self.reachable_contacts - self.close_contacts - self.acquaintance_contacts)
 
 
 @dataclass(frozen=True)
@@ -668,9 +678,23 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
         return None
     before = len(problems)
     share = _number(data, "known_personally_share", "warm_network", problems, minimum=0, maximum=1)
-    contacts = _number(data, "reachable_contacts", "warm_network", problems, minimum=0)
-    if contacts is not None and contacts != int(contacts):
-        problems.append("warm_network.reachable_contacts must be a whole number, got %g" % contacts)
+    split = data.get("close_contacts") is not None or data.get("acquaintance_contacts") is not None
+    counts = {}
+    for key in ("reachable_contacts", "close_contacts", "acquaintance_contacts"):
+        required = key == "reachable_contacts" and not split
+        value = _number(data, key, "warm_network", problems, required=required, minimum=0)
+        if value is not None and value != int(value):
+            problems.append("warm_network.%s must be a whole number, got %g" % (key, value))
+        counts[key] = None if value is None else int(value)
+    close, acquaintance = counts["close_contacts"] or 0, counts["acquaintance_contacts"] or 0
+    contacts = counts["reachable_contacts"]
+    if contacts is None:
+        contacts = close + acquaintance
+    elif close + acquaintance > contacts:
+        problems.append(
+            "warm_network.close_contacts + acquaintance_contacts (%d) is more than reachable_contacts (%d)"
+            % (close + acquaintance, contacts)
+        )
     if len(problems) > before:
         return None
     return WarmNetwork(
@@ -678,6 +702,8 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
         reachable_contacts=int(contacts),
         source=str(data.get("source") or "interview"),
         notes=str(data.get("notes") or ""),
+        close_contacts=close,
+        acquaintance_contacts=acquaintance,
     )
 
 

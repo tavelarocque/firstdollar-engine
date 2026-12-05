@@ -83,9 +83,12 @@ def test_outreach_rate_is_the_flagged_key_assumption():
     assert key["p_sale"]["low"] < key["p_sale"]["base"] < key["p_sale"]["high"]
     assert "KEY ASSUMPTION" in report["summary"]
     assert any(w.startswith("KEY ASSUMPTION") for w in report["model_warnings"])
+    assert key["band"] == "up to $39" and key["range"] == [0.01, 0.15] and key["base"] == 0.05
     ranged = {parameter_name(p): r for p, r in ranged_parameters(zero_profile(), DEFAULT_CONFIG)}
-    assert ranged["outreach_purchase_rate"] == tuple(DEFAULT_CONFIG.outreach_purchase_rate_range)
-    assert "outreach_purchase_rate" in report["stability"]["perturbations"]["ranged"]
+    assert ranged["outreach_rate_low_price"] == (0.01, 0.15)
+    assert ranged["outreach_rate_high_price"] == (0.005, 0.08)
+    assert ranged["outreach_rate_call"] == (0.01, 0.03)
+    assert "outreach_rate_low_price" in report["stability"]["perturbations"]["ranged"]
 
 
 def test_small_audiences_mix_the_two_channels():

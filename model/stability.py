@@ -42,7 +42,7 @@ from .hours import creation_hours, hours_per_sale
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
 from .simulate import ProductSimulation, rank_simulations, simulate_product, stream
-from .warm import outreach_expected_sales
+from .warm import has_outreach, outreach_band, outreach_expected_sales, outreach_rate
 
 # Experience parameters perturbed by a uniform factor: (config field, key in a
 # dict field or None). The expertise loadings are handled separately.
@@ -225,17 +225,21 @@ class _Evaluator:
             impressions = float(config.overlap_discount) / float(self.config.overlap_discount)
         ratio = {n: impressions * means[n] / sims[n].posterior.mean for n in names}
         h = self.creator_h(config)
-        flat_outreach = outreach_expected_sales(self.profile, config)
+        flat_outreach = {
+            n: outreach_expected_sales(self.profile, config, sims[n].price, sims[n].product.type) for n in names
+        }
         scales = {n: 1.0 for n in names}
-        if flat_outreach > 0 and names:
+        if any(v > 0 for v in flat_outreach.values()) and names:
             # As in the main run: a pass at the flat rate decides who fits the
             # budget, then outreach follows each product's conversion multiplier.
             fits = [
                 n for n in names
-                if self._figures(sims[n], ratio[n], flat_outreach, config, h, False)[4] <= budget + 1e-9
+                if self._figures(sims[n], ratio[n], flat_outreach[n], config, h, False)[4] <= budget + 1e-9
             ]
             pool = (fits if config.budget_binds else names) or names
-            multiplier = {n: means[n] / sims[n].posterior.base_conversion for n in names}
+            multiplier = {
+                n: means[n] / (sims[n].posterior.base_conversion * sims[n].posterior.price_factor) for n in names
+            }
             average = float(np.mean([multiplier[n] for n in pool]))
             scales = {n: multiplier[n] / average if average > 0 else 0.0 for n in names}
         ranked: List[_Ranked] = []
@@ -245,7 +249,7 @@ class _Evaluator:
                 ranked.append(_Ranked(sim.product, False, True, 0.0, 0.0, 0.0, 0.0))
                 continue
             p_sale, ev, per_hour, sharpe, hours = self._figures(
-                sim, ratio[name], flat_outreach * scales[name], config, h, True
+                sim, ratio[name], flat_outreach[name] * scales[name], config, h, True
             )
             ranked.append(_Ranked(sim.product, True, hours <= budget + 1e-9, p_sale, ev, per_hour, sharpe))
         return [r.product.name for r in rank_simulations(ranked, config)]  # type: ignore[arg-type]
@@ -281,21 +285,47 @@ def ranged_parameters(profile: Profile, config: ModelConfig) -> List[Tuple[Param
         out.append((("community_weekly_hours", None), tuple(map(float, config.community_weekly_hours_range))))
     if config.ai_assisted:
         out.append((("ai_writing_cut", None), tuple(map(float, config.ai_writing_cut_range))))
-    if outreach_expected_sales(profile, config) > 0:
-        out.append((("outreach_purchase_rate", None), tuple(map(float, config.outreach_purchase_rate_range))))
+    if has_outreach(profile, config):
+        for name in _outreach_parameters(profile, config):
+            out.append(((name, None), tuple(map(float, getattr(config, name + "_range")))))
     return out  # type: ignore[return-value]
 
 
-# Ranged parameters drawn log-uniformly (equal odds per factor of change)
-# rather than uniformly: their ranges span more than a factor of 10.
-LOG_RANGED: Tuple[str, ...] = ("outreach_purchase_rate",)
+def _outreach_parameters(profile: Profile, config: ModelConfig) -> List[str]:
+    """The outreach rates that apply to at least one candidate."""
+    names: List[str] = []
+    for candidate in profile.candidates:
+        if candidate.type == "meeting":
+            wanted = ["outreach_rate_call"]
+        else:
+            price = candidate.price if candidate.price is not None else config.overall_avg_per_sale
+            wanted = []
+            if price < config.outreach_high_price:
+                wanted.append("outreach_rate_low_price")
+            if price > config.outreach_low_price:
+                wanted.append("outreach_rate_high_price")
+        names.extend(n for n in wanted if n not in names)
+    order = ("outreach_rate_low_price", "outreach_rate_high_price", "outreach_rate_call")
+    return [n for n in order if n in names]
 
 
-def _ranged_points(parameter: Parameter, low: float, high: float, u: np.ndarray) -> np.ndarray:
+# Ranged parameters drawn on a log scale, with the median at the central
+# value: half the draws between the low end and the centre, half between the
+# centre and the high end. Their ranges span up to a factor of 16 and are not
+# centred on the central value, so a uniform draw would pull the runs upward.
+LOG_RANGED: Tuple[str, ...] = ("outreach_rate_low_price", "outreach_rate_high_price", "outreach_rate_call")
+
+
+def _ranged_points(
+    parameter: Parameter, low: float, high: float, u: np.ndarray, centre: Optional[float] = None
+) -> np.ndarray:
     """Map uniform numbers in [0, 1] onto a ranged parameter's range."""
-    if parameter[0] in LOG_RANGED and low > 0:
-        return np.exp(np.log(low) + (np.log(high) - np.log(low)) * u)
-    return low + (high - low) * u
+    if parameter[0] in LOG_RANGED and low > 0 and centre is not None and low < centre < high:
+        u = np.asarray(u, dtype=float)
+        lower = np.exp(np.log(low) + (np.log(centre) - np.log(low)) * (u / 0.5))
+        upper = np.exp(np.log(centre) + (np.log(high) - np.log(centre)) * ((u - 0.5) / 0.5))
+        return np.where(u < 0.5, lower, upper)
+    return low + (high - low) * np.asarray(u, dtype=float)
 
 
 def kendall_tau(a: Sequence[str], b: Sequence[str]) -> float:
@@ -346,7 +376,11 @@ def rank_stability(
     ranged_draws = np.array(
         [
             [
-                float(_ranged_points(parameter, low, high, np.array(rng.uniform(0.0, 1.0))))
+                float(
+                    _ranged_points(
+                        parameter, low, high, np.array(rng.uniform(0.0, 1.0)), base_value(config, parameter)
+                    )
+                )
                 for parameter, (low, high) in ranged
             ]
             for _ in range(runs)
@@ -376,7 +410,7 @@ def rank_stability(
             points = scalar_base[j] * (1.0 - spread + 2.0 * spread * quantiles)
         else:
             low, high = ranged[k - len(loading_params) - len(scalar_params)][1]
-            points = _ranged_points(parameter, low, high, quantiles)
+            points = _ranged_points(parameter, low, high, quantiles, base_value(config, parameter))
         new_tops: Dict[str, int] = {}
         for value in points:
             top = evaluator.ranking(with_values(config, {parameter: value}))[0]
@@ -430,31 +464,37 @@ def outreach_sensitivity(
 ) -> Optional[Dict[str, Any]]:
     """How the top product's chance of a first sale moves with the outreach rate.
 
-    Re-simulates the top product (same seed and stream as its ticket) at the
-    low end, the centre and the high end of ``outreach_purchase_rate_range``.
+    Re-simulates the top product (same seed and stream as its ticket) with all
+    outreach rates at the low ends of their ranges, at their centres and at
+    their high ends; the rate that applies to the product follows its price.
     Flagged as the key assumption when direct outreach carries at least
     ``outreach_key_assumption_share`` of its expected sales. None when there
     is no outreach channel or the top product is infeasible.
     """
-    if not top.feasible or outreach_expected_sales(profile, config) <= 0:
+    if not top.feasible or not has_outreach(profile, config):
         return None
-    low, high = (float(v) for v in config.outreach_purchase_rate_range)
-    rates = {"low": low, "base": float(config.outreach_purchase_rate), "high": high}
+    names = ("outreach_rate_low_price", "outreach_rate_high_price", "outreach_rate_call")
+    configs = {
+        "low": replace(config, **{n: float(getattr(config, n + "_range")[0]) for n in names}),
+        "base": config,
+        "high": replace(config, **{n: float(getattr(config, n + "_range")[1]) for n in names}),
+    }
     figures = {}
-    for key, rate in rates.items():
-        sim = simulate_product(
-            profile, top.product, replace(config, outreach_purchase_rate=rate), seed,
-            run=run, outreach_scale=top.outreach_scale,
-        )
+    rates = {}
+    for key, variant in configs.items():
+        sim = simulate_product(profile, top.product, variant, seed, run=run, outreach_scale=top.outreach_scale)
         figures[key] = (sim.p_sale, sim.expected_revenue)
+        rates[key] = outreach_rate(top.price, top.product.type, variant)
     total = top.social_expected_sales + top.warm_expected_sales
     warm_share = top.warm_expected_sales / total if total > 0 else 0.0
     flagged = warm_share >= float(config.outreach_key_assumption_share)
     p_low, p_base, p_high = (figures[k][0] for k in ("low", "base", "high"))
+    band = outreach_band(top.price, top.product.type, config)
     return {
-        "parameter": "outreach_purchase_rate",
-        "base": rates["base"],
-        "range": [low, high],
+        "parameter": "outreach purchase rate",
+        "band": band,
+        "base": round(rates["base"], 6),
+        "range": [round(rates["low"], 6), round(rates["high"], 6)],
         "product": top.product.name,
         "warm_share_of_expected_sales": round(warm_share, 4),
         "flagged": flagged,
@@ -463,13 +503,14 @@ def outreach_sensitivity(
         "p_sale_swing_points": round(100 * (p_high - p_low), 1),
         "note": (
             "KEY ASSUMPTION: %.0f%% of %s's expected sales come from direct outreach, so the outreach rate "
-            "(%g%%, an assumption with no source) drives the result. Over %g%% to %g%% its chance of a first "
-            "sale moves from %.0f%% to %.0f%% (%.0f%% at the centre)."
-            % (100 * warm_share, top.product.name, 100 * rates["base"], 100 * low, 100 * high,
-               100 * p_low, 100 * p_high, 100 * p_base)
+            "(%.1f%% for %s, a secondary analogue from giving among friends) drives the result. Over %.1f%% to "
+            "%.1f%% its chance of a first sale moves from %.0f%% to %.0f%% (%.0f%% at the centre)."
+            % (100 * warm_share, top.product.name, 100 * rates["base"], band, 100 * rates["low"],
+               100 * rates["high"], 100 * p_low, 100 * p_high, 100 * p_base)
             if flagged
-            else "Direct outreach is %.0f%% of %s's expected sales; over %g%% to %g%% its chance of a first "
+            else "Direct outreach is %.0f%% of %s's expected sales; over %.1f%% to %.1f%% its chance of a first "
             "sale moves from %.0f%% to %.0f%%."
-            % (100 * warm_share, top.product.name, 100 * low, 100 * high, 100 * p_low, 100 * p_high)
+            % (100 * warm_share, top.product.name, 100 * rates["low"], 100 * rates["high"],
+               100 * p_low, 100 * p_high)
         ),
     }

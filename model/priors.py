@@ -627,12 +627,13 @@ STABILITY_DRAWS: int = 2_000
 # 1. Warm conversion. A viewer who knows the creator converts at
 #    WARM_CONVERSION_MULTIPLIER times a cold viewer. With a warm share s of
 #    reach, conversion is multiplied by (1 - s) + s x WARM_CONVERSION_MULTIPLIER.
-# 2. Direct outreach. A separate small channel: reachable_contacts x
-#    OUTREACH_PURCHASE_RATE expected sales in the launch window for the
-#    average in-budget product, on top of the sales from posts. Each product
-#    gets that times its conversion multiplier over the in-budget average
-#    (ASSUMPTION: one for one), so a product that converts better also sells
-#    better to contacts. See simulate.outreach_scales.
+# 2. Direct outreach. A separate channel: contacts (weighted by tie
+#    strength) x the outreach rate at the product's price (below) expected
+#    sales in the launch window, on top of the sales from posts. Each product
+#    also gets its conversion multiplier without the price factor, over the
+#    in-budget average (ASSUMPTION: one for one), so a product that fits
+#    better also sells better to contacts; price enters once, through the
+#    rate. See simulate.outreach_scales.
 #
 # HOOK: this is the term the future vouch/trust feature extends. A buyer who
 # is vouched for by someone in the creator's network would move from the cold
@@ -650,18 +651,56 @@ WARM_NETWORK: bool = True
 # applying 1.25x to them is an extrapolation.
 WARM_CONVERSION_MULTIPLIER: float = 1.25
 
-# ASSUMPTION: share of directly messaged contacts who buy within the launch
-# window (response times purchase). No source yet. For a creator with no
-# audience every sale comes through this rate, so it is the key assumption
-# there: the report flags it and shows the chance of a first sale at both ends
-# of the range below.
-OUTREACH_PURCHASE_RATE: float = 0.02
+# Outreach purchase rate: the share of warm contacts messaged directly who buy
+# within the launch window, by price. For a creator with no audience every sale
+# comes through this rate, so it is the key assumption there: the report flags
+# it and shows the chance of a first sale at both ends of its range.
+#
+#   up to $39       5%    (range 1% to 15%)
+#   $39 to $99      log-linear in price between the two anchors
+#   $99 and up      2.5%  (range 0.5% to 8%), held flat above $99 (no data)
+#   1:1 calls       2%    (range 1% to 3%), at any price
+#
+# SECONDARY / ANALOGUE: none of these sources measures digital product
+# purchases by friends. They are the nearest evidence on how often people one
+# knows put money behind one's ask.
+# - Scharf and Smith (2014), "Relational Altruism and Giving in Social
+#   Groups", CESifo Working Paper 4879: 39,238 JustGiving pages; a page
+#   collects on average 14.5 donations from 329 Facebook friends (about 4.4%),
+#   about GBP 24 per gift. The anchor for the $39-and-under rate.
+# - Meer (2011), "Brother, Can You Spare a Dime? Peer Pressure in Charitable
+#   Solicitation", Journal of Public Economics 95(7-8): social ties raise the
+#   probability of giving, not the amount. Supports a per-contact rate that
+#   depends on tie strength (below).
+# - Mollick (2014), "The Dynamics of Crowdfunding: An Exploratory Study",
+#   Journal of Business Venturing 29(1): Kickstarter success rises from about
+#   9% to 20% to 40% at 10, 100 and 1,000 Facebook friends. Network size
+#   matters; outreach sales scale with contacts.
+# - Barry (2013): 8.5% of a 6,467-person launch list bought. An upper bound:
+#   an opted-in list that asked for the product, not friends.
+# - DiMaggio and Louch (1998), "Socially Embedded Consumer Transactions",
+#   American Sociological Review 63(5), from the General Social Survey:
+#   discussing price with friends is "usually awkward" for 73%. Supports a
+#   lower rate at higher prices.
+# ASSUMPTION: the price anchors and the log-linear step between them, the
+# 2.5% at $99 and up, and the 2% for calls (a booked hour asks more of a
+# friend than a download). The ranges are wide on purpose.
+OUTREACH_RATE_LOW_PRICE: float = 0.05
+OUTREACH_RATE_LOW_PRICE_RANGE: Tuple[float, float] = (0.01, 0.15)
+OUTREACH_RATE_HIGH_PRICE: float = 0.025
+OUTREACH_RATE_HIGH_PRICE_RANGE: Tuple[float, float] = (0.005, 0.08)
+OUTREACH_RATE_CALL: float = 0.02
+OUTREACH_RATE_CALL_RANGE: Tuple[float, float] = (0.01, 0.03)
+# SETTING: the prices of the two anchors.
+OUTREACH_LOW_PRICE: float = 39.0
+OUTREACH_HIGH_PRICE: float = 99.0
 
-# ASSUMPTION: the sensitivity range of the outreach rate, 0.5% to 10%. Wide on
-# purpose: there is no source. The rank stability check draws it log-uniformly
-# over this range (centred near 2.2%, the geometric mean), because a uniform
-# draw over 0.5% to 10% would put most runs far above the 2% centre.
-OUTREACH_PURCHASE_RATE_RANGE: Tuple[float, float] = (0.005, 0.10)
+# ASSUMPTION: tie strength. When the profile splits its contacts into close
+# contacts and acquaintances, close contacts buy at 2x the rate above and
+# acquaintances at 0.5x. Direction supported by Meer (2011): stronger ties
+# raise the probability of giving. The sizes are our choice. Contacts given
+# only as reachable_contacts buy at the rate above (1x).
+OUTREACH_TIE_MULTIPLIER: Dict[str, float] = {"close": 2.0, "acquaintance": 0.5, "unspecified": 1.0}
 
 # ASSUMPTION: the outreach rate is flagged as the key assumption when direct
 # outreach carries at least this share of the top product's expected sales.
@@ -1012,8 +1051,15 @@ class ModelConfig:
     purchasing_power: bool = PURCHASING_POWER
     warm_network: bool = WARM_NETWORK
     warm_conversion_multiplier: float = WARM_CONVERSION_MULTIPLIER
-    outreach_purchase_rate: float = OUTREACH_PURCHASE_RATE
-    outreach_purchase_rate_range: Tuple[float, float] = OUTREACH_PURCHASE_RATE_RANGE
+    outreach_rate_low_price: float = OUTREACH_RATE_LOW_PRICE
+    outreach_rate_low_price_range: Tuple[float, float] = OUTREACH_RATE_LOW_PRICE_RANGE
+    outreach_rate_high_price: float = OUTREACH_RATE_HIGH_PRICE
+    outreach_rate_high_price_range: Tuple[float, float] = OUTREACH_RATE_HIGH_PRICE_RANGE
+    outreach_rate_call: float = OUTREACH_RATE_CALL
+    outreach_rate_call_range: Tuple[float, float] = OUTREACH_RATE_CALL_RANGE
+    outreach_low_price: float = OUTREACH_LOW_PRICE
+    outreach_high_price: float = OUTREACH_HIGH_PRICE
+    outreach_tie_multiplier: Dict[str, float] = field(default_factory=lambda: dict(OUTREACH_TIE_MULTIPLIER))
     outreach_key_assumption_share: float = OUTREACH_KEY_ASSUMPTION_SHARE
     purchasing_power_weights: Dict[str, float] = field(
         default_factory=lambda: dict(PURCHASING_POWER_WEIGHTS)

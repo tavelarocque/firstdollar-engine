@@ -357,7 +357,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         ("format", "Format demand", post.format_factor, format_reason),
         ("segment", "Target segment", post.segment_factor, segment_reason),
         ("purchasing_power", "Purchasing power", post.purchasing_power_factor, power_reason),
-        ("warm_network", "Warm network", post.warm_network_factor, warm_reason(profile, config, sim.outreach_scale)),
+        ("warm_network", "Warm network", post.warm_network_factor, warm_reason(profile, config, sim.outreach_scale, sim.price, sim.product.type)),
         ("clip", "Multiplier clip", clip_value, clip_reason),
         ("own_data", "Own sales data", post.mean / post.prior_mean, own_reason),
     ]
@@ -612,7 +612,11 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "purchasing_power": config.purchasing_power,
         "warm_network": config.warm_network,
         "warm_conversion_multiplier": config.warm_conversion_multiplier,
-        "outreach_purchase_rate": config.outreach_purchase_rate,
+        "outreach_rate_low_price": config.outreach_rate_low_price,
+        "outreach_rate_high_price": config.outreach_rate_high_price,
+        "outreach_rate_call": config.outreach_rate_call,
+        "outreach_price_anchors": [config.outreach_low_price, config.outreach_high_price],
+        "outreach_tie_multiplier": dict(config.outreach_tie_multiplier),
         "creator_heterogeneity": config.creator_heterogeneity,
         "creator_sigma_h": config.creator_sigma_h,
         "creator_sigma_h_range": list(config.creator_sigma_h_range),
@@ -952,36 +956,39 @@ def format_summary(report: Dict[str, Any]) -> str:
             )
         )
     warm = report.get("warm_network")
-    if warm and warm["applied"] and report.get("reach_source") == "none":
-        lines.append(
-            "Warm network: no audience to post to; direct outreach to %d contacts adds about %.1f expected "
-            "sales to the average in-budget product (assumed %g%%), scaled per product by its conversion."
+    if warm and warm["applied"]:
+        rates = warm["outreach_rates"]
+        outreach = (
+            "direct outreach to %d contacts (%.1f weighted by tie strength) buys at %g%% up to $%g, %g%% from $%g "
+            "and %g%% for calls (secondary analogues from giving among friends), scaled per product by its fit "
+            "and format"
             % (
                 warm["reachable_contacts"],
-                warm["outreach_expected_sales_per_product"],
-                100 * warm["outreach_purchase_rate"],
+                warm["weighted_contacts"],
+                100 * rates["up_to_low_price"],
+                rates["low_price"],
+                100 * rates["from_high_price"],
+                rates["high_price"],
+                100 * rates["call"],
             )
         )
-    elif warm and warm["applied"]:
-        lines.append(
-            "Warm network: %.0f%% of the audience know you personally (conversion x%.3f); direct outreach to %d "
-            "contacts adds about %.1f expected sales to the average in-budget product (assumed %g%%), "
-            "scaled per product by its conversion."
-            % (
-                100 * warm["known_personally_share"],
-                warm["conversion_multiplier"],
-                warm["reachable_contacts"],
-                warm["outreach_expected_sales_per_product"],
-                100 * warm["outreach_purchase_rate"],
+        if report.get("reach_source") == "none":
+            lines.append("Warm network: no audience to post to; %s." % outreach)
+        else:
+            lines.append(
+                "Warm network: %.0f%% of the audience know you personally (conversion x%.3f); %s."
+                % (100 * warm["known_personally_share"], warm["conversion_multiplier"], outreach)
             )
-        )
     key = report.get("key_assumption")
     if key and key["flagged"]:
         p = key["p_sale"]
         lines.append("")
-        lines.append("KEY ASSUMPTION: the outreach purchase rate (%g%%, no source)" % (100 * key["base"]))
         lines.append(
-            "    %.0f%% of %s's expected sales come from contacts messaged directly. Over %g%% to %g%%, its "
+            "KEY ASSUMPTION: the outreach purchase rate (%.1f%% for %s, a secondary analogue)"
+            % (100 * key["base"], key["band"])
+        )
+        lines.append(
+            "    %.0f%% of %s's expected sales come from contacts messaged directly. Over %.1f%% to %.1f%%, its "
             "chance of a first sale moves from %.0f%% to %.0f%% (%.0f%% at the centre), %.0f points."
             % (
                 100 * key["warm_share_of_expected_sales"],
