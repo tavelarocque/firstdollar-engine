@@ -36,7 +36,19 @@ Copy-paste examples are in [client_example.sh](client_example.sh). Browser calls
 
 Every other key (`best_pair`, `winners_curse`, `summary`, `calibration` and more) is described in the Output section of [model/schema.md](../model/schema.md).
 
-**Errors.** Every error is JSON with `error` and `message`:
+## Steps 4 and 5 from one response
+
+Both screens can render from the `/run` response the platform already has; neither needs a second call. A full example is in [examples/marcus_response.json](examples/marcus_response.json): the exact `/run` output for [model/examples/marcus_banker_bb.json](../model/examples/marcus_banker_bb.json) at seed 42 with AI assistance off, which is what the API returns by default. A test (`api/tests/test_example_response.py`) fails if the file falls behind the engine. Use the #1 ticket, `tickets[0]`.
+
+**Step 4, Build it.** `ticket.hours` says how much making the product takes. `parts` lists the pieces of work, each with `part` (for example `guide`), `hours`, `ai_cut` (the share AI assistance removes) and `hours_after_ai`. `creation_hours` is the one-off build time and `hours_per_sale` the time each sale costs afterwards (0 for a download, the call length for a 1:1 call). `ai_assisted` says whether the AI cut was applied; the API runs with it off, so `hours_after_ai` equals `hours` unless the engine is run with `--ai-assisted`. `basis` is `sourced` when the hours come from the format's sourced estimates and `judged` when the profile gave its own `setup_hours` or `weekly_hours`. Next to it, `ticket.within_time_budget` says whether the product fits the creator's time, and the top-level `hours_budget_30_days` is that time (hours per week x 4), so the screen can show "12 of your 16 hours". An over-budget product also carries a `budget_flag` sentence.
+
+**Step 5, Launch week.** `ticket.launch` is the plan for the seven launch days: `days` (1 to 7) and `expected_sales` (the ticket's expected sales split across those days, front-loaded with about 40% on day 1 and 65% by day 3). `cart_close_day` is null from the API; it is 7 only when the engine is run with `--cart-close`. `ticket.fan_chart` is the 30-day outlook for the chart under the plan: `day` (0 to 30) with `p10`, `p50` and `p90` of cumulative revenue on each day.
+
+**After the launch.** Once the creator has sold, add `past_sales` to the profile and run it again: `count` (sales made), `viewers` (the views that produced them) and `avg_price` (optional, the average price paid). The engine then weights the creator's own conversion against its prior, `conversion_basis` turns to `prior_and_own_sales`, and the ranking and chances update from real results.
+
+## Errors
+
+Every error is JSON with `error` and `message`:
 
 - `400 invalid_profile`: the engine cannot run on the profile. `problems` lists every problem at once, for example `"audience.followers is missing or null: fill it in"`. Fix them all and resend.
 - `400 invalid_json` or `400 bad_query`: the body is not JSON, or `seed` or `rank_by` is invalid.

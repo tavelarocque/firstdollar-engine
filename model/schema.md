@@ -274,7 +274,7 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `outreach_scale` | This product's conversion multiplier over the average across in-budget products; outreach sales are the flat figure times this. 0 for an infeasible product. |
 | `launch` | `{"days": [1, ..., 7], "expected_sales": [...], "cart_close_day": null or 7}`: the ticket's expected sales split over a 7-day launch (40% on day 1, 65% by day 3; with `--cart-close`, 40% in the last two days). |
 | `sanity` | `{"purchases_per_1000": x, "cold_traffic": 0.01, "warm_email": 186}`: implied purchases per 1,000 promo impressions (the final rate x 1,000) and the two reference bounds. A ticket outside the band gets a note and a model warning. `purchases_per_1000` is null when there are no promo impressions (no audience); the bounds are still sent. |
-| `hours` | The creation hours behind `creator_hours`: `parts` (each with `part`, `hours`, `ai_cut`, `hours_after_ai`), `creation_hours`, `hours_per_sale`, `ai_assisted`. |
+| `hours` | The creation hours behind `creator_hours`: `parts` (each with `part`, `hours`, `ai_cut`, `hours_after_ai`), `creation_hours`, `hours_per_sale`, `ai_assisted`, and `basis` (`sourced` from the format's estimates, or `judged` when the profile gives `setup_hours` or `weekly_hours`). |
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget`, `budget_flag` | Time cost. `budget_flag` is `"over budget: needs X hrs, you have Y"` for a product whose hours exceed the 30-day budget, else null. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
