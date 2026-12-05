@@ -106,9 +106,21 @@ PRODUCT_TYPE_ALIASES: Dict[str, str] = {
 # ASSUMPTION: the creator promotes the product in this many posts over 30 days.
 PLANNED_PROMOTIONS: int = 6
 
-# ASSUMPTION: the same followers see several of those posts, so unique reach is
-# this fraction of the summed views.
+# "Reach" in this model is total promo IMPRESSIONS: views summed over the
+# promotion posts, not unique people. Repeat posts mostly reach the same
+# followers, and no source measures that overlap.
+#
+# ASSUMPTION: the promo reach factor, how a post promoting the creator's own
+# product does against their normal posts. 0.6 base; the rank stability check
+# draws it from 0.4 to 1.0. Sources, all on likes for brand sponsorships, not
+# reach on a creator's own product, so only a guide: Ershov and Mitchell 2025,
+# RAND Journal of Economics (disclosed sponsored posts get 0.39 to 0.55 of
+# normal likes; undisclosed about parity); Fractl 2016; Socialinsider 2022 and
+# Penn 2021 (no measurable link-in-bio penalty). The level matters little:
+# conversion per impression is backed out of Stan's tier revenue at this same
+# factor, so the calibration absorbs it.
 OVERLAP_DISCOUNT: float = 0.6
+OVERLAP_DISCOUNT_RANGE: Tuple[float, float] = (0.4, 1.0)
 
 # Typical views per post for an account of a given size, the reach a typical
 # creator gets and that conversion is calibrated against:
@@ -123,6 +135,7 @@ OVERLAP_DISCOUNT: float = 0.6
 REACH_FOLLOWER_ELASTICITY: float = 0.71
 
 # F_ref, the 10K to 100K tier midpoint (10 ^ 4.5).
+# ASSUMPTION: the reference point of the reach curve, placed at this midpoint.
 REACH_REF_FOLLOWERS: float = 31_623.0
 
 # ASSUMPTION: typical views per post per follower at F_ref, so
@@ -154,6 +167,7 @@ REACH_SIGMA_BOUNDS: Tuple[float, float] = (0.1, 1.5)
 #   "tier"     the typical reach for the follower count (the prior the
 #              conversion rate is calibrated against), ignoring the person's
 #              own view numbers
+# SETTING: where reach comes from, and the default.
 REACH_SOURCES: Tuple[str, ...] = ("auto", "posts", "profile", "tier")
 REACH_SOURCE: str = "auto"
 
@@ -207,6 +221,7 @@ SEGMENT_SHARE_FLOOR: float = 0.1
 # prior moves smoothly as followers change. Below the first midpoint and above
 # the last one the end values are held flat. Set to False to get the raw step
 # function by tier (useful to show why the interpolation is there).
+# SETTING: switch for the interpolation between tier midpoints (on by default).
 INTERPOLATE_TIERS: bool = True
 
 # The conversion prior at the $67 anchor, per viewer of the promotion posts:
@@ -312,10 +327,12 @@ FIT_SD_MAX_SHARE: float = 0.5
 # where sd is the score's own standard deviation and tau^2 is how much true
 # fit really varies across candidates. The per-draw sampling then uses the
 # posterior spread sd x sqrt(k).
+# SETTING: switch for the fit shrinkage (on by default).
 FIT_SHRINKAGE: bool = True
 
 # m is the mean fit of the candidates of the same format in this profile. With
 # fewer candidates than this in the format group, the fallback below is used.
+# ASSUMPTION: 3 candidates is the smallest format group whose own mean is used.
 FIT_SHRINK_MIN_GROUP: int = 3
 
 # ASSUMPTION: fallback target when the format group is too small.
@@ -353,6 +370,7 @@ MULTIPLIER_CLIP: Tuple[float, float] = (0.33, 3.0)
 # index / PURCHASING_POWER_REFERENCE. It is applied to conversion only. Scaling
 # the price as well would count the same effect twice.
 # A profile with no country mix gets no adjustment.
+# SETTING: switch for the purchasing power index (on by default).
 PURCHASING_POWER: bool = True
 
 # ASSUMPTION, NO SOURCE YET: relative chance that a viewer in each country
@@ -427,7 +445,9 @@ PRIOR_PSEUDO_SALES: float = 5.0
 #     not a target. https://gumroad.com/blog/p/last-year-in-the-creator-economy
 # 1.6 is below Hecker's 1.84 because conditioning on the follower tier (and on
 # our factors) removes part of the pooled spread.
+# SETTING: switch for the creator multiplier H (on by default).
 CREATOR_HETEROGENEITY: bool = True
+# ASSUMPTION: sigma_H 1.6, sensitivity range 1.2 to 2.0 (sources and reasoning above).
 CREATOR_SIGMA_H: float = 1.6
 CREATOR_SIGMA_H_RANGE: Tuple[float, float] = (1.2, 2.0)
 # Own sales history narrows it. ASSUMPTION: sigma_H x (1 - w), where w is the
@@ -452,6 +472,7 @@ CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
 #     E_p = 1 - exp(-sum_j E_jp)
 # E_p is an evidence item for the expertise and credibility factors, which
 # then move the product's fit score before the one fit shrinkage.
+# SETTING: switch for the experience step (on by default).
 EXPERIENCE: bool = True
 
 # R, relevance of the entry to the product's topic. ASSUMPTION. Judged per
@@ -503,6 +524,7 @@ OUTCOME_CAP: float = 1.4
 # role's, its verification is the best level among them, and its outcomes are
 # pooled (counts with the same text add up). The individual entries stay in
 # the output for transparency.
+# SETTING: switch for merging entries into careers (on by default).
 MERGE_CAREERS: bool = True
 
 # ASSUMPTION: entries this many years apart or closer still count as
@@ -544,6 +566,7 @@ EXPERIENCE_FIT_SHIFT: float = 0.15
 
 # Guard against double shrinkage: warn when the spread (standard deviation) of
 # fit scores across the products falls below this after the experience step.
+# ASSUMPTION: 0.05, our threshold for a collapsed fit spread.
 FIT_SPREAD_WARNING: float = 0.05
 
 # ---------------------------------------------------------------------------
@@ -564,16 +587,21 @@ FIT_SPREAD_WARNING: float = 0.05
 # product's conversion draws are rescaled by its change in conversion rate,
 # so only the perturbation moves the result. ASSUMPTION: all settings below
 # are our own choices.
+# SETTING: switch for the rank stability check (on by default).
 STABILITY: bool = True
+# SETTING: reruns in the stability check.
 STABILITY_RUNS: int = 1_000
+# ASSUMPTION: the perturbation sizes (concentration 20, +/- 25%).
 STABILITY_LOADING_CONCENTRATION: float = 20.0
 STABILITY_EXPERIENCE_RANGE: float = 0.25
 # Which single parameter flips #1 most often: each parameter is moved alone,
 # the others held at base, over this many evenly spaced quantiles of its own
 # perturbation distribution.
+# SETTING: points per parameter in the one-at-a-time sweep.
 STABILITY_GRID_POINTS: int = 21
 # Draws per product reused from the main run. Fewer than n_draws keeps the
 # check inside the run-time budget.
+# SETTING: draws per product reused by the stability check.
 STABILITY_DRAWS: int = 2_000
 
 # ---------------------------------------------------------------------------
@@ -596,6 +624,7 @@ STABILITY_DRAWS: int = 2_000
 # HOOK: this is the term the future vouch/trust feature extends. A buyer who
 # is vouched for by someone in the creator's network would move from the cold
 # share to the warm share, or get a multiplier of their own, here.
+# SETTING: switch for the warm network terms (on by default). The numbers below are marked one by one.
 WARM_NETWORK: bool = True
 
 # EXTRAPOLATED, sourced range 1.2 to 1.3x. Referred customers are worth more
@@ -638,6 +667,7 @@ CALLS_PER_HOUR: float = 1.0
 # Download, a PDF guide of about 5,000 words: 12 h (4 to 25). Orbit Media's
 # 2026 blogger survey (n = 1,042) puts writing speed at about 400 words an
 # hour. Templates and checklists: 5 h (1 to 10), a rule of thumb only.
+# SOURCED (guide: Orbit Media 2026). ASSUMPTION (template: rule of thumb).
 DOWNLOAD_HOURS: Dict[str, float] = {"guide": 12.0, "template": 5.0}
 DOWNLOAD_HOURS_RANGE: Dict[str, Tuple[float, float]] = {"guide": (4.0, 25.0), "template": (1.0, 10.0)}
 # ASSUMPTION: a download is a guide unless the profile says "template".
@@ -645,6 +675,7 @@ DOWNLOAD_KIND_DEFAULT: str = "guide"
 
 # Webinar, 60 minutes on existing know-how: 8 h per session (3 to 20).
 # TwentyThree, State of Webinars 2026 (n = 133); may include team hours.
+# SOURCED: TwentyThree, State of Webinars 2026.
 WEBINAR_HOURS_PER_SESSION: float = 8.0
 WEBINAR_HOURS_PER_SESSION_RANGE: Tuple[float, float] = (3.0, 20.0)
 
@@ -652,6 +683,7 @@ WEBINAR_HOURS_PER_SESSION_RANGE: Tuple[float, float] = (3.0, 20.0)
 # instructor's time log (about 39 to 72 : 1) and the Chapman Alliance 2010
 # survey (instructor-led 43 : 1, Level 1 e-learning 79 : 1; corporate team
 # builds, so an upper bound for a solo creator).
+# SOURCED: one Udemy instructor's time log and the Chapman Alliance 2010 survey.
 COURSE_HOURS_PER_VIDEO_HOUR: float = 40.0
 COURSE_HOURS_PER_VIDEO_HOUR_RANGE: Tuple[float, float] = (15.0, 80.0)
 # ASSUMPTION: a mini course has one finished hour of video unless the profile
@@ -661,6 +693,7 @@ COURSE_VIDEO_HOURS_DEFAULT: float = 1.0
 # Community and membership: 8 h setup (4 to 15) plus 4 h a week ongoing (1 to
 # 10). Rule of thumb only (Skool creator posts); no survey exists. The ongoing
 # hours count against the budget every week of the window, not once.
+# ASSUMPTION: rule of thumb from Skool creator posts; no survey exists.
 COMMUNITY_SETUP_HOURS: float = 8.0
 COMMUNITY_SETUP_HOURS_RANGE: Tuple[float, float] = (4.0, 15.0)
 COMMUNITY_WEEKLY_HOURS: float = 4.0
@@ -676,7 +709,9 @@ MEETING_PREP_HOURS: float = 0.5
 # ASSUMPTION: 30% (range 20 to 40%). Noy and Zhang 2023, Science (randomised:
 # about 40% faster on writing tasks); ATD 2025 survey (37% say AI greatly
 # reduced design time); Tucker 2025 estimate (about 18% on a full course).
+# SETTING: switch for --ai-assisted (off by default; the demo turns it on).
 AI_ASSISTED: bool = False
+# ASSUMPTION: the 30% cut and its 20 to 40% range (sources above).
 AI_WRITING_CUT: float = 0.30
 AI_WRITING_CUT_RANGE: Tuple[float, float] = (0.20, 0.40)
 # ASSUMPTION: the writing and graphics share of each part's creation hours.
@@ -699,12 +734,44 @@ AI_WRITING_SHARE: Dict[str, float] = {
 }
 
 # ---------------------------------------------------------------------------
+# LAUNCH TIMELINE AND SANITY BAND
+# ---------------------------------------------------------------------------
+
+# Each ticket's expected sales split over a 7-day launch, front-loaded.
+# SOURCED: about 40% on day 1 (Stan's Ellie case study 2026, about 42% on day 1;
+# Nathan Barry 2013). EXTRAPOLATED: about 65% by day 3. ASSUMPTION: how the
+# rest spreads over days 2 to 7.
+LAUNCH_DAYS: int = 7
+LAUNCH_DAY_SHARES: Tuple[float, ...] = (0.40, 0.15, 0.10, 0.10, 0.09, 0.08, 0.08)
+
+# SETTING: cart close on the last day (off by default; --cart-close turns it on).
+LAUNCH_CART_CLOSE: bool = False
+# SOURCED: a cart close moves about 40% of sales into the last two days
+# (Duffield-Thomas 2022). ASSUMPTION: 15% on day 6 and 25% on the closing
+# day; days 1 to 5 keep their open-cart shape for the other 60%.
+LAUNCH_CART_CLOSE_SHARE: float = 0.40
+LAUNCH_CART_CLOSE_SPLIT: Tuple[float, float] = (0.15, 0.25)
+
+# Sanity band: each ticket's implied purchases per 1,000 promo impressions
+# against two reference bounds; tickets outside the band are flagged.
+# SOURCED, cold traffic about 0.01 per 1,000: Databox medians (1.7% of
+# impressions visit the profile, 3% of those click the bio link), Linktree
+# (about 83% click through the link page) and a 2 to 4% product page
+# conversion (Shopify 2026): 0.017 x 0.03 x 0.83 x 0.03 = about 0.013.
+SANITY_COLD_TRAFFIC_PER_1000: float = 0.01
+# SOURCED, warm email list about 186 per 1,000: Nathan Barry, 18.6% of a
+# dedicated list bought.
+SANITY_WARM_EMAIL_PER_1000: float = 186.0
+
+# ---------------------------------------------------------------------------
 # MONTE CARLO AND FAN CHART
 # ---------------------------------------------------------------------------
 
+# SETTING: Monte Carlo draws per product.
 N_DRAWS: int = 10_000
 
 # The launch window in days.
+# SETTING: days in the launch window and the fan chart.
 FAN_DAYS: int = 30
 
 # ASSUMPTION: sales are spread over the 30 days and front-loaded. The share of
@@ -724,6 +791,7 @@ FAN_DECAY_TAU_DAYS: float = 10.0
 #   "ev_per_hour"  expected revenue per creator-hour
 #   "sharpe"       mean over standard deviation of revenue per creator-hour
 # Remaining ties are broken by expected revenue per creator-hour.
+# SETTING: the ranking metrics on offer and the default.
 RANKING_METRICS: Tuple[str, ...] = ("p_sale", "ev", "ev_per_hour", "sharpe")
 RANKING_METRIC: str = "p_sale"
 
@@ -740,6 +808,7 @@ RANKING_NEAR_TIE: float = 0.02
 # themselves and flagged "over budget". Infeasible products come last. A plan
 # the person has no time to build is not a first product, however good its
 # numbers look. Set to False to rank on the metric alone.
+# SETTING: switch for the hours budget rule (on by default).
 BUDGET_BINDS: bool = True
 
 # Winner's curse correction (Smith and Winkler 2006, "The Optimizer's Curse",
@@ -752,6 +821,7 @@ BUDGET_BINDS: bool = True
 # cannot remove bias from the inputs themselves (an over-generous fit score
 # still flatters a product); the shrinkage toward the prior is the guard there.
 # Set to 0 to switch the correction off.
+# ASSUMPTION: re-simulate the top 2 (the method is Smith and Winkler 2006; the number is ours).
 RESIMULATE_TOP_N: int = 2
 
 # ---------------------------------------------------------------------------
@@ -835,8 +905,10 @@ CALIBRATION_HOURS_RANGE: Tuple[float, float] = (2.0, 15.0)
 
 # Stated tolerance: after tuning, simulated mean monthly revenue per tier must
 # be within this relative distance of Stan's figure.
+# ASSUMPTION: 10%, our tolerance for the calibration check.
 CALIBRATION_TOLERANCE: float = 0.10
 
+# SETTING: synthetic creators per tier in the calibration check.
 CALIBRATION_CREATORS_PER_TIER: int = 20_000
 
 # ---------------------------------------------------------------------------
@@ -870,6 +942,7 @@ class ModelConfig:
 
     planned_promotions: float = PLANNED_PROMOTIONS
     overlap_discount: float = OVERLAP_DISCOUNT
+    overlap_discount_range: Tuple[float, float] = OVERLAP_DISCOUNT_RANGE
     reach_sigma_fallback: float = REACH_SIGMA_FALLBACK
     reach_sigma_bounds: Tuple[float, float] = REACH_SIGMA_BOUNDS
     promo_view_correlation: float = PROMO_VIEW_CORRELATION
@@ -967,6 +1040,13 @@ class ModelConfig:
     ai_writing_cut: float = AI_WRITING_CUT
     ai_writing_cut_range: Tuple[float, float] = AI_WRITING_CUT_RANGE
     ai_writing_share: Dict[str, float] = field(default_factory=lambda: dict(AI_WRITING_SHARE))
+    launch_days: int = LAUNCH_DAYS
+    launch_day_shares: Tuple[float, ...] = LAUNCH_DAY_SHARES
+    launch_cart_close: bool = LAUNCH_CART_CLOSE
+    launch_cart_close_share: float = LAUNCH_CART_CLOSE_SHARE
+    launch_cart_close_split: Tuple[float, float] = LAUNCH_CART_CLOSE_SPLIT
+    sanity_cold_traffic_per_1000: float = SANITY_COLD_TRAFFIC_PER_1000
+    sanity_warm_email_per_1000: float = SANITY_WARM_EMAIL_PER_1000
 
     n_draws: int = N_DRAWS
     fan_days: int = FAN_DAYS

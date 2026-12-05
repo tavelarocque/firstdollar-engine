@@ -108,7 +108,7 @@ def resolve_reach(audience: Audience, config: ModelConfig = DEFAULT_CONFIG) -> R
             source="tier",
             centre=float(typical_reach(audience.followers, config)),
             sigma=float(min(max(config.reach_sigma_fallback, low), high)),
-            note="Reach uses the typical figure for an account with %s followers, "
+            note="Promo impressions use the typical figure for an account with %s followers, "
             "not this person's own view numbers." % format(int(round(audience.followers)), ","),
         )
 
@@ -122,8 +122,8 @@ def resolve_reach(audience: Audience, config: ModelConfig = DEFAULT_CONFIG) -> R
             source="posts",
             centre=mean_per_post * campaign,
             sigma=_campaign_sigma(math.expm1(log_sd**2), config),
-            note="Reach is fitted to this person's own %d organic posts "
-            "(median %s views, log-sd %.2f). It replaces the follower-tier reach prior."
+            note="Promo impressions are fitted to this person's own %d organic posts "
+            "(median %s views, log-sd %.2f). They replace the follower-tier prior."
             % (fit.n, format(int(round(fit.median)), ","), fit.log_sd),
             post_fit=fit,
         )
@@ -133,9 +133,9 @@ def resolve_reach(audience: Audience, config: ModelConfig = DEFAULT_CONFIG) -> R
         sigma = float(min(max(config.reach_sigma_fallback, low), high))
     else:
         sigma = _campaign_sigma((std / audience.avg_views_per_post) ** 2, config)
-    note = "Reach uses the profile's average views per post."
+    note = "Promo impressions use the profile's average views per post."
     if source == "posts" or (audience.posts and not enough):
-        note = "Reach uses average views per post: only %d usable organic posts, and the fit needs %d." % (
+        note = "Promo impressions use average views per post: only %d usable organic posts, and the fit needs %d." % (
             len(usable), config.min_posts_for_reach_fit,
         )
     return ReachModel(

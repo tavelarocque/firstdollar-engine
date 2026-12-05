@@ -135,6 +135,7 @@ class _Evaluator:
         self.warm = np.array([s.posterior.warm_network_factor for s in live])
         self.own_viewers = np.array([s.posterior.own_viewers for s in live])
         self.own_sales = np.array([s.posterior.own_sales for s in live])
+        self.scales_with_promo_factor = bool(live) and live[0].reach_source != "tier"
 
     def conversion_means(self, config: ModelConfig) -> Dict[str, float]:
         """Each feasible product's posterior mean conversion rate under ``config``.
@@ -218,7 +219,12 @@ class _Evaluator:
         budget = float(self.profile.constraints.hours_per_week * config.weeks_per_month)
         names = list(means)
         sims = {s.product.name: s for s in self.sims}
-        ratio = {n: means[n] / sims[n].posterior.mean for n in names}
+        # The promo reach factor scales promo impressions (not the calibrated
+        # base rate), except for the tier source, which uses the module default.
+        impressions = 1.0
+        if self.scales_with_promo_factor:
+            impressions = float(config.overlap_discount) / float(self.config.overlap_discount)
+        ratio = {n: impressions * means[n] / sims[n].posterior.mean for n in names}
         h = self.creator_h(config)
         scales = {n: 1.0 for n in names}
         if self.flat_outreach > 0 and names:
@@ -248,11 +254,15 @@ class _Evaluator:
 def ranged_parameters(profile: Profile, config: ModelConfig) -> List[Tuple[Parameter, Tuple[float, float]]]:
     """Parameters drawn uniformly over a stated range rather than +/- 25%.
 
-    The creator spread sigma_H over its sensitivity range (when heterogeneity
+    The promo reach factor over 0.4 to 1.0 (impressions move, the calibrated
+    base rate is held, so this is an upper bound on its effect), the creator
+    spread sigma_H over its sensitivity range (when heterogeneity
     is on), the creation hours of the formats among the candidates over their
     sourced ranges, and the AI cut over its range (with --ai-assisted).
     """
     out: List[Tuple[Parameter, Tuple[float, float]]] = []
+    if config.reach_source != "tier":
+        out.append((("overlap_discount", None), tuple(map(float, config.overlap_discount_range))))
     if config.creator_heterogeneity:
         low, high = config.creator_sigma_h_range
         out.append((("creator_sigma_h", None), (float(low), float(high))))

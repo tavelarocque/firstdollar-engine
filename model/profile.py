@@ -208,9 +208,28 @@ class CandidateProduct:
     download_kind: Optional[str] = None
     sessions: Optional[float] = None
     video_hours: Optional[float] = None
+    # Judged hours for this product, overriding the format's sourced hours:
+    # one-off setup hours and ongoing hours per week.
+    setup_hours: Optional[float] = None
+    weekly_hours: Optional[float] = None
+    # A product-specific risk given with the idea (for example a compliance
+    # risk), shown as the ticket's key risk.
+    key_risk: Optional[str] = None
+    source: Optional[str] = None
 
 
 DOWNLOAD_KINDS = ("guide", "template")
+
+# Segment names that mean the whole audience. Such a product is NEUTRAL
+# (segment factor 1.0): the base rate already describes the whole audience at
+# average relevance, and the relevance boost applies only to a targeted
+# segment's own members.
+ALL_SEGMENT_NAMES = ("all", "all segments", "everyone", "whole audience")
+
+
+def is_all_segments(name: str) -> bool:
+    """True if the segment name means the whole audience."""
+    return normalise_segment(name) in ALL_SEGMENT_NAMES
 
 
 @dataclass(frozen=True)
@@ -251,8 +270,14 @@ class Profile:
         return sorted(path for path, source in self.sources.items() if source == "missing")
 
     def segment_share(self, segment_name: str) -> Optional[float]:
-        """Share of the audience in the named segment, if the profile has it."""
+        """Share of the audience in the named segment, if the profile has it.
+
+        None for a whole-audience name (see ALL_SEGMENT_NAMES), which makes the
+        product neutral.
+        """
         key = normalise_segment(segment_name)
+        if key in ALL_SEGMENT_NAMES:
+            return None
         for seg in self.audience.segments:
             if normalise_segment(seg.name) == key:
                 return seg.share
@@ -734,7 +759,7 @@ def _parse_candidates(
         if not isinstance(segment, str) or not segment.strip():
             segment = "all"
             warnings.append(path + ".target_segment is not set: segment share treated as neutral")
-        elif known_segments and normalise_segment(segment) not in known_segments:
+        elif known_segments and normalise_segment(segment) not in known_segments | set(ALL_SEGMENT_NAMES):
             warnings.append(
                 "%s.target_segment %r is not listed in audience.segments: share treated as neutral"
                 % (path, segment)
@@ -756,6 +781,11 @@ def _parse_candidates(
             kind = kind.strip().lower()
         sessions = _number(item, "sessions", path, problems, required=False, minimum=0, exclusive_minimum=True)
         video_hours = _number(item, "video_hours", path, problems, required=False, minimum=0, exclusive_minimum=True)
+        setup_hours = _number(item, "setup_hours", path, problems, required=False, minimum=0)
+        weekly_hours = _number(item, "weekly_hours", path, problems, required=False, minimum=0)
+        key_risk = item.get("key_risk")
+        if key_risk is not None and not isinstance(key_risk, str):
+            problems.append(path + ".key_risk must be text")
         if len(problems) > count_before:
             continue
         candidates.append(
@@ -774,6 +804,10 @@ def _parse_candidates(
                 download_kind=kind,
                 sessions=sessions,
                 video_hours=video_hours,
+                setup_hours=setup_hours,
+                weekly_hours=weekly_hours,
+                key_risk=key_risk.strip() if isinstance(key_risk, str) and key_risk.strip() else None,
+                source=str(item["source"]) if isinstance(item.get("source"), str) else None,
             )
         )
     return candidates

@@ -13,9 +13,10 @@ from .conversion import creator_sigma, fit_factor, revenue_anchor, tier_for_foll
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
-from .profile import Profile
+from .profile import Profile, is_all_segments
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
+from .launch import launch_timeline, sanity_band, sanity_flag
 from .stability import rank_stability
 from .warm import warm_reason, warm_summary
 from .simulate import (
@@ -78,7 +79,7 @@ def _key_risk(sim: ProductSimulation, p_sale: float, p_capacity: float, hours: f
             "The conversion estimate is %.0f%% platform prior: there is little own sales "
             "data yet, so the range is wide." % (100 * (1 - sim.posterior.weight_on_own_data))
         )
-    return "Reach varies a lot from post to post (sigma %.2f), which drives the range." % sim.reach_sigma
+    return "Promo impressions vary a lot from post to post (sigma %.2f), which drives the range." % sim.reach_sigma
 
 
 def _entry_phrase(entry: Any) -> str:
@@ -174,7 +175,7 @@ def _experience_block(sim: ProductSimulation, config: ModelConfig) -> Optional[D
 def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
     """Waterfall from the base rate to the final conversion rate for a product.
 
-    Rates are purchases per viewer of the promotion posts. The base rate times
+    Rates are purchases per promo impression. The base rate times
     every step's ``value`` equals ``final_rate`` (the posterior mean the
     simulation is centred on). Each step carries ``rate_after`` so the chart
     can be drawn without redoing the arithmetic.
@@ -257,6 +258,11 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
     relevance = "%g" % config.segment_relevance_factor
     if share is None:
         segment_reason = "Segment share unknown for %r: treated as neutral." % product.target_segment
+        if is_all_segments(product.target_segment):
+            segment_reason = (
+                "Targets the whole audience: neutral. The base rate already describes the whole audience at "
+                "average relevance; the relevance boost applies only to a targeted segment's own members."
+            )
     elif share < config.segment_share_floor:
         segment_reason = "Targets %s: %.0f%% of the audience, floored at %.0f%%, x relevance %s." % (
             product.target_segment,
@@ -327,7 +333,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
                 "{:,.0f}".format(past.avg_price),
                 post.own_sales,
             )
-        own_reason = "Own history: %g sales from %s viewers%s (weight %.0f%% against the prior)." % (
+        own_reason = "Own history: %g sales from %s impressions%s (weight %.0f%% against the prior)." % (
             past.count,
             "{:,.0f}".format(past.viewers),
             rescaled,
@@ -354,11 +360,11 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
             {"key": key, "label": label, "value": float(value), "rate_after": float(rate), "reason": reason}
         )
     return {
-        "unit": "purchases per viewer of the promotion posts",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
         "base_rate": float(post.base_conversion),
         "base_reason": "Stan average of $%s per month at %s followers, divided by the $%.0f average sale "
-        "and a typical reach of %s viewers (typical views per post %s from the YouNiverse slope %g, x %d "
-        "posts x %g overlap), times the calibration adjustment %.2f."
+        "and a typical %s promo impressions (typical views per post %s from the YouNiverse slope %g, x %d "
+        "posts x %g promo reach factor), times the calibration adjustment %.2f."
         % (
             "{:,.0f}".format(post.revenue_anchor),
             "{:,.0f}".format(profile.audience.followers),
@@ -431,6 +437,15 @@ def build_ticket(
             "Over budget: needs about %.0f creator-hours; the 30-day budget is %.0f." % (mean_hours, budget)
         )
     headline = _headline(sim, profile, config)
+    model_risk = _key_risk(sim, p_sale, p_capacity, mean_hours, budget)
+    key_risk = model_risk
+    if sim.product.key_risk:
+        key_risk = sim.product.key_risk
+        notes.append("Model risk: " + model_risk)
+    sanity = sanity_band(post.mean if sim.feasible else 0.0, config)
+    flag = sanity_flag(sim.product.name, sanity) if sim.feasible else None
+    if flag:
+        notes.append(flag)
     return {
         "rank": rank,
         "name": sim.product.name,
@@ -471,6 +486,8 @@ def build_ticket(
         "within_time_budget": bool(mean_hours <= budget),
         "budget_flag": budget_flag,
         "hours": hours_breakdown(sim.product, config),
+        "launch": launch_timeline(headline["expected_sales"], config),
+        "sanity": sanity,
         "capacity": sim.capacity,
         "p_capacity_binds": _prob(p_capacity),
         "reach": {
@@ -508,7 +525,8 @@ def build_ticket(
             "beta": _rate(post.beta),
         },
         "drivers": build_drivers(sim, profile, config),
-        "key_risk": _key_risk(sim, p_sale, p_capacity, mean_hours, budget),
+        "key_risk": key_risk,
+        "key_risk_source": "product" if sim.product.key_risk else "model",
         "notes": notes,
         "fan_chart": {
             "day": sim.fan_chart["day"],
@@ -706,6 +724,9 @@ def build_report(
     )
     warnings = list(profile.warnings)
     model_warnings = [w for w in (spread["warning"], spread["experience_warning"]) if w]
+    model_warnings.extend(
+        flag for ticket in tickets if ticket["feasible"] for flag in [sanity_flag(ticket["name"], ticket["sanity"])] if flag
+    )
     warnings.extend(model_warnings)
     report: Dict[str, Any] = {
         "model_version": priors.MODEL_VERSION,
@@ -884,7 +905,7 @@ def format_summary(report: Dict[str, Any]) -> str:
     warm = report.get("warm_network")
     if warm and warm["applied"]:
         lines.append(
-            "Warm network: %.0f%% of reach know you personally (conversion x%.3f); direct outreach to %d "
+            "Warm network: %.0f%% of the audience know you personally (conversion x%.3f); direct outreach to %d "
             "contacts adds about %.1f expected sales to the average in-budget product (assumed %g%%), "
             "scaled per product by its conversion."
             % (
@@ -932,6 +953,21 @@ def format_summary(report: Dict[str, Any]) -> str:
                 100 * ticket["p_hit_income_target"],
             )
         lines.append(detail)
+        launch = ticket["launch"]["expected_sales"]
+        lines.append(
+            "    Launch week: %.1f sales on day 1, %.1f by day 3, %.1f by day %d%s | %.3g purchases per 1,000 "
+            "promo impressions (band %g to %g)"
+            % (
+                launch[0],
+                sum(launch[:3]),
+                sum(launch),
+                len(launch),
+                " (cart closes)" if ticket["launch"]["cart_close_day"] else "",
+                ticket["sanity"]["purchases_per_1000"],
+                ticket["sanity"]["cold_traffic"],
+                ticket["sanity"]["warm_email"],
+            )
+        )
         lines.append("    Key risk: " + ticket["key_risk"])
         if ticket["resimulated"]:
             before = ticket["selection_run"]
@@ -980,7 +1016,7 @@ def format_summary(report: Dict[str, Any]) -> str:
             % (
                 pair["sharpe_like"],
                 pair["correlation"],
-                "same segment, shared reach" if pair["same_segment"] else "different segments",
+                "same segment, shared impressions" if pair["same_segment"] else "different segments",
             )
         )
         lines.append(

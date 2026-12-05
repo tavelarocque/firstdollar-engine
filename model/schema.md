@@ -190,13 +190,16 @@ Leave as `null` (or all fields null) if the creator has never sold anything. `{"
 |---|---|---|---|
 | `name` | string | **required** | Must be unique within the profile. |
 | `type` | string | **required** | One of `download`, `course`, `meeting`, `membership`, `webinar`, `community`. Common synonyms are accepted (for example `1:1 call`, `digital download`, `workshop`). |
-| `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised. |
+| `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. `all segments` (or `all`, `everyone`) means the whole audience and is neutral (segment factor 1.0): the base rate already describes the whole audience at average relevance. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised. |
 | `thesis` | string | display | Why this person, why this buyer. |
 | `fit_score` | number 0 to 1, or object, or list | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. Three accepted forms, see below. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |
 | `topic` | string | display | What the product is about. |
 | `download_kind` | `guide` or `template` | optional | Downloads only. A guide (about 5,000 words) takes 12 creation hours, a template or checklist 5. Default `guide`. |
 | `sessions` | number, above 0 | optional | Webinars only. 8 creation hours per session. Default 1. |
+| `setup_hours`, `weekly_hours` | numbers, 0 or more | optional | Judged hours for this product: they replace the format's sourced hours. Weekly hours count in every week of the 30-day window. Shown with `basis: "judged"` under the ticket's `hours`. |
+| `key_risk` | string | optional | A product-specific risk given with the idea (for example compliance). It becomes the ticket's `key_risk`; the model's own risk moves to `notes`. |
+| `source` | string | display | Where the idea came from. |
 | `video_hours` | number, above 0 | optional | Courses only. Finished hours of video, at 40 creation hours each. Default 1. |
 | `experience_relevance` | list | optional | How relevant each experience entry is to this product. Each item: `experience` (an entry's `title`), `level` (`same` 1.0, `adjacent` 0.6 or `unrelated` 0.2) and `reason` (one line). An entry with no judgement counts as `unrelated`, with a warning. |
 
@@ -265,12 +268,14 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. The chance of a sale integrates the Poisson step exactly, so it is steadier than counting draws. |
 | `outreach_expected_sales` | Expected sales from direct outreach to the warm network's contacts, included in the revenue figures. 0 without a warm network or for an infeasible product. |
 | `outreach_scale` | This product's conversion multiplier over the average across in-budget products; outreach sales are the flat figure times this. 0 for an infeasible product. |
+| `launch` | `{"days": [1, ..., 7], "expected_sales": [...], "cart_close_day": null or 7}`: the ticket's expected sales split over a 7-day launch (40% on day 1, 65% by day 3; with `--cart-close`, 40% in the last two days). |
+| `sanity` | `{"purchases_per_1000": x, "cold_traffic": 0.01, "warm_email": 186}`: implied purchases per 1,000 promo impressions (the final rate x 1,000) and the two reference bounds. A ticket outside the band gets a note and a model warning. |
 | `hours` | The creation hours behind `creator_hours`: `parts` (each with `part`, `hours`, `ai_cut`, `hours_after_ai`), `creation_hours`, `hours_per_sale`, `ai_assisted`. |
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget`, `budget_flag` | Time cost. `budget_flag` is `"over budget: needs X hrs, you have Y"` for a product whose hours exceed the 30-day budget, else null. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
-| `reach` | `centre` (viewers of the promotion posts), `effective_centre` (inside the target segment), `sigma`, `source`, `source_note`, `p10`, `p50`, `p90`. |
-| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach` (typical views per post from the power-law curve x 6 x 0.6), `conversion_adjustment` (the tuned calibration factor), `base_conversion` (all at the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `warm_network_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `reach` | Promo impressions: `centre` (views summed over the promotion posts), `effective_centre` (inside the target segment), `sigma`, `source`, `source_note`, `p10`, `p50`, `p90`. |
+| `conversion` | Purchases per promo impression: `tier`, `revenue_anchor`, `typical_reach` (typical views per post from the power-law curve x 6 x 0.6), `conversion_adjustment` (the tuned calibration factor), `base_conversion` (all at the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `warm_network_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
 | `drivers` | Waterfall from the base rate to the final rate, see below. |
 | `key_risk`, `notes` | Plain sentences. |
 | `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
@@ -281,7 +286,7 @@ Made to render as a waterfall. `base_rate` times every step's `value` equals `fi
 
 | Field | Notes |
 |---|---|
-| `unit` | Purchases per viewer of the promotion posts. |
+| `unit` | Purchases per promo impression. |
 | `base_rate`, `base_reason` | The rate implied by Stan's figures for this follower count, and where it comes from. |
 | `steps[]` | In order: `price`, `fit`, `experience`, `fit_shrinkage`, `format`, `segment`, `purchasing_power`, `warm_network`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
 | `final_rate` | The conversion rate the simulation is centred on (the posterior mean). |

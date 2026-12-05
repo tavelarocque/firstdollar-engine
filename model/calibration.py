@@ -205,7 +205,7 @@ def format_calibration_table(
         "Simulated",
         "Ratio",
         "OK?",
-        "Mean reach",
+        "Mean impr.",
         "$ per sale",
         "Any sale",
     )

@@ -126,7 +126,7 @@ def test_driver_line_ticket_fields_and_summary():
     assert warm["conversion_multiplier"] == pytest.approx(1.045)
     assert warm["outreach_expected_sales_per_product"] == pytest.approx(1.2)
     assert "vouch/trust" in warm["note"]
-    assert "Warm network: 18% of reach know you personally (conversion x1.045)" in report["summary"]
+    assert "Warm network: 18% of the audience know you personally (conversion x1.045)" in report["summary"]
     assert report["assumptions"]["warm_conversion_multiplier"] == 1.25
 
     plain = run_model(parse_profile(profile_dict()), ModelConfig(n_draws=2_000), seed=5)

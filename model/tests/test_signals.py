@@ -189,7 +189,7 @@ def test_the_post_fit_replaces_the_aggregate_reach_when_there_are_enough_posts()
     assert reach.source == "posts"
     assert reach.centre == pytest.approx(np.exp(logs.mean() + 0.5 * logs.var(ddof=1)) * 6 * 0.6)
     assert reach.sigma == pytest.approx(logs.std(ddof=1)), "promotion posts move together by default"
-    assert "own 12 organic posts" in reach.note and "replaces the follower-tier reach prior" in reach.note
+    assert "own 12 organic posts" in reach.note and "replace the follower-tier prior" in reach.note
 
     independent = resolve_reach(audience, ModelConfig(promo_view_correlation=0.0))
     assert independent.sigma < reach.sigma and independent.centre == pytest.approx(reach.centre)
@@ -205,7 +205,7 @@ def test_too_few_posts_fall_back_to_the_profile_average_and_say_so():
         assert "only 9 usable organic posts, and the fit needs 10" in reach.note
 
     no_posts = resolve_reach(parse_profile(profile_dict()).audience, DEFAULT_CONFIG)
-    assert no_posts.source == "profile" and no_posts.note == "Reach uses the profile's average views per post."
+    assert no_posts.source == "profile" and no_posts.note == "Promo impressions use the profile's average views per post."
 
 
 def test_reach_source_can_be_forced_to_the_profile_or_the_tier_prior():

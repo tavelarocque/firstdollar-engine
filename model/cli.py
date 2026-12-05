@@ -41,6 +41,8 @@ def _config_from_args(args: argparse.Namespace) -> ModelConfig:
             overrides[field_name] = value
     if getattr(args, "ai_assisted", False):
         overrides["ai_assisted"] = True
+    if getattr(args, "cart_close", False):
+        overrides["launch_cart_close"] = True
     return replace(DEFAULT_CONFIG, **overrides)
 
 
@@ -87,6 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="cut the writing and graphics share of creation hours by 30%% (an assumption); "
         "recording and live delivery are never cut",
+    )
+
+    run.add_argument(
+        "--cart-close",
+        action="store_true",
+        help="close the cart on day 7 of the launch: about 40%% of launch sales move into the last two days",
     )
 
     cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")

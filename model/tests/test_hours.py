@@ -79,3 +79,47 @@ def test_hour_ranges_join_the_stability_check():
     assert "ai_writing_cut" not in names
     with_ai = {parameter_name(p): r for p, r in ranged_parameters(profile, AI)}
     assert with_ai["ai_writing_cut"] == (0.2, 0.4)
+
+
+def test_judged_hours_override_the_format_and_count_weekly():
+    archive = item("membership", setup_hours=4.0, weekly_hours=1.0)
+    assert creation_hours(archive) == 4.0 + 1.0 * 4
+    # AI: the setup takes the membership setup share (0.5), weekly is not cut.
+    assert creation_hours(archive, AI) == pytest.approx(4.0 * (1 - 0.15) + 4.0)
+    assert hours_breakdown(archive)["basis"] == "judged" and hours_breakdown(item("membership"))["basis"] == "sourced"
+
+
+def test_product_key_risk_and_all_segments():
+    raw = json.loads(MARCUS.read_text())
+    raw["candidate_products"][0]["key_risk"] = "Check employer policy."
+    raw["candidate_products"][3]["target_segment"] = "All segments"
+    profile = parse_profile(raw)
+    assert profile.segment_share("All segments") is None
+    assert not [w for w in profile.warnings if "All segments" in w]
+    from model import run_model
+
+    report = run_model(profile, ModelConfig(stability=False), seed=1)
+    ticket = next(t for t in report["tickets"] if t["name"] == raw["candidate_products"][0]["name"])
+    assert ticket["key_risk"] == "Check employer policy." and ticket["key_risk_source"] == "product"
+    assert any(n.startswith("Model risk: ") for n in ticket["notes"])
+
+
+def test_whole_audience_is_neutral_and_a_targeted_segment_keeps_its_boost():
+    from model import run_model
+
+    raw = json.loads(MARCUS.read_text())
+    raw["candidate_products"][0]["target_segment"] = "all"
+    raw["candidate_products"][1]["target_segment"] = "All segments"
+    profile = parse_profile(raw)
+    report = run_model(profile, ModelConfig(stability=False), seed=1)
+    tickets = {t["name"]: t for t in report["tickets"]}
+
+    def segment_step(name):
+        return next(s for s in tickets[name]["drivers"]["steps"] if s["key"] == "segment")
+
+    for product in raw["candidate_products"][:2]:
+        step = segment_step(product["name"])
+        assert step["value"] == pytest.approx(1.0) and "whole audience: neutral" in step["reason"]
+    # Busy professionals, 55% of the audience x relevance 2.
+    busy = next(p for p in raw["candidate_products"][2:] if p["target_segment"].startswith("Busy"))
+    assert segment_step(busy["name"])["value"] == pytest.approx(1.10)

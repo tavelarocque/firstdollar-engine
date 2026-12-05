@@ -277,6 +277,7 @@
     {
       "name": "The 4-Hour Banker Program",
       "type": "download",
+      "download_kind": "guide",
       "price": 39,
       "target_segment": "Busy professionals who want to stay fit",
       "thesis": "A training plan for 60+ hour weeks, from someone who trains through deal weeks himself.",
@@ -296,6 +297,7 @@
     {
       "name": "45-Minute Family Meal Prep system",
       "type": "download",
+      "download_kind": "template",
       "price": 19,
       "target_segment": "Busy professionals who want to stay fit",
       "thesis": "The Sunday prep that feeds his own family for the week in 45 minutes.",

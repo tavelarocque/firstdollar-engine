@@ -322,7 +322,7 @@ def test_drivers_include_the_pull_of_own_sales_data():
         ticket["conversion"]["posterior_mean"] / ticket["conversion"]["prior_mean"], rel=1e-4
     )
     assert own["value"] > 1.0, "a 1% own rate pulls the estimate above the prior"
-    assert "30 sales from 3,000 viewers" in own["reason"]
+    assert "30 sales from 3,000 impressions" in own["reason"]
 
 
 def test_cli_json_prints_the_full_output_for_the_report_and_the_platform(capsys):

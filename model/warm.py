@@ -92,7 +92,7 @@ def warm_reason(
         "%s Warm buyers are taken to convert at %gx cold ones: EXTRAPOLATED from Schmitt, Skiera and "
         "Van den Bulte 2011 (a bank) and Trusov, Bucklin and Pauwels 2009 (sourced range 1.2 to 1.3x). "
         "Separately, direct outreach adds about %.2f expected sales (%d contacts x %g%%, an ASSUMPTION%s); "
-        "that channel is not part of this per-viewer rate."
+        "that channel is not part of this per-impression rate."
         % (
             head,
             config.warm_conversion_multiplier,
