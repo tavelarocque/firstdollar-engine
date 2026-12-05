@@ -25,7 +25,7 @@ python3 -m venv .venv
 
 `run` prints a plain-text summary. With `--json` it prints only the full output as JSON: tickets with their drivers and fan chart data, the best pair, the winner's curse check, the calibration summary and the text summary. An app in any language can shell out and parse stdout. Exit code 2 means the profile is invalid; the problems are listed on stderr.
 
-`--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
+`--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). `--reach-source auto|posts|profile|tier` picks where reach comes from. Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
 
 ## Use it as a library
 
@@ -50,10 +50,11 @@ Input and output fields are documented in [schema.md](schema.md).
 
 Revenue over the first 30 days is reach x conversion x price.
 
-1. **Reach** is lognormal with mean = average views per post x planned promotions (6) x overlap discount (0.6). Its spread comes from how much the person's own post views vary.
+1. **Reach** is lognormal with mean = average views per post x planned promotions (6) x overlap discount (0.6). Its spread comes from how much the person's own post views vary. When the profile lists at least 10 of the person's own organic posts, a lognormal fit to their views replaces the aggregate numbers, and the output says so. Sponsored posts and posts tagged `immature` are left out. `--reach-source tier` ignores the person's own views and uses the typical reach for the follower count, for comparison.
 2. **Segment**: effective reach = reach x target segment share x relevance factor (2.0). A product for half the audience is neutral, a product for a quarter gets half the reach, and the share is floored at 10% so niche products are discounted but never zeroed.
 3. **Conversion prior** comes from Stan's State of the Creator Economy 2026: average monthly revenue divided by the $67 average sale gives sales per month, and dividing by an assumed typical monthly reach gives purchases per viewer. Both are pinned at the tier midpoints and interpolated in log10(followers), so there is no cliff at 1K, 10K or 100K followers. The prior is then adjusted for price (higher price converts less), for the interview fit score, and for format demand (a multiplier derived from Stan's units sold by type).
-   - **Multiplier discipline**: the stack of fit x format x segment is clipped to 0.33 to 3.0, so no pile of optimistic inputs can more than triple the base rate. Every ticket carries a `drivers` waterfall: base rate, each multiplier with a one-line reason, final rate.
+   - **Multiplier discipline**: the stack of fit x format x segment x purchasing power is clipped to 0.33 to 3.0, so no pile of optimistic inputs can more than triple the base rate. Every ticket carries a `drivers` waterfall: base rate, each multiplier with a one-line reason, final rate.
+   - **Purchasing power**: if the profile gives the audience's country mix, conversion is multiplied by an index = sum of share x tier weight (tier 1 countries 1.0, unlisted or unknown 0.6, low 0.25). It sits inside the clipped stack and has its own driver line. The weights are assumptions with no source yet.
    - **Price clip**: the price multiplier is held inside 0.5 to 1.5, which is the range Stan's per-sale averages cover ($33 to $191). Below about $34 a cheaper price is not assumed to convert better, so underpricing cannot buy a higher chance of a sale.
    - **Fit shrinkage** (Smith and Winkler 2006): each fit score is pulled toward the mean fit of its format group (the mean of all the candidates when the group has fewer than 3) by k = tau^2 / (tau^2 + sd^2), where tau^2 is the spread of fit across candidates, floored at tau = 0.1. It shows as its own line in the drivers.
    - **Fit uncertainty**: the fit score can be a number, `{"mean", "sd"}` or a list of repeated LLM scores. Each draw samples the fit from a beta distribution with that mean and sd (default sd 0.1).
@@ -63,7 +64,8 @@ Revenue over the first 30 days is reach x conversion x price.
 7. **Winner's curse correction** (Smith and Winkler 2006, "The Optimizer's Curse", Management Science 52(3)): the top 2 products are re-simulated on an independent random stream after ranking. Their tickets show the fresh figures and keep the selection-run figures under `selection_run`. This removes the selection bias that comes from simulation noise. It does not fix an input that is too generous, such as an inflated fit score.
 8. **Portfolio**: products aimed at the same segment share reach draws, so their revenues are correlated. Pairs are ranked by a Sharpe-like ratio and get a half-Kelly style time split. This part is a heuristic.
 9. **Fan chart**: cumulative revenue by day at the 10th, 50th and 90th percentile, with sales front-loaded.
-10. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
+10. **Audience signals**, reported next to the tickets and not used in ranking: intent (shares and comments per view over the organic posts, with a 90-day half-life) and momentum (net followers over new follows per window). With no sales history the output states that conversion is prior-only until the first launch.
+11. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
 
 ```python
 from model import ThompsonSampler, conversion_posterior, DEFAULT_CONFIG

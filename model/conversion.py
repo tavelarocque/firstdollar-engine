@@ -240,7 +240,7 @@ def clip_adjustment(factors: Dict[str, ArrayLike], config: ModelConfig) -> Array
     """
     group = np.asarray(1.0)
     for name in config.clipped_multipliers:
-        group = group * np.asarray(factors[name], dtype=float)
+        group = group * np.asarray(factors.get(name, 1.0), dtype=float)
     low, high = config.multiplier_clip
     return np.clip(group, low, high) / group
 
@@ -252,18 +252,21 @@ def prior_mean_conversion(
     config: ModelConfig,
     format_multiplier: ArrayLike = 1.0,
     segment_factor: ArrayLike = 1.0,
+    purchasing_power_factor: ArrayLike = 1.0,
 ) -> ArrayLike:
     """Prior mean conversion per viewer of the promotion posts.
 
-    base x price factor x fit factor x format factor x segment factor, with the
-    stacked multipliers clipped (see ``clip_adjustment``) and the result kept
-    inside the numerical conversion bounds.
+    base x price factor x fit factor x format factor x segment factor x
+    purchasing power factor, with the stacked multipliers clipped (see
+    ``clip_adjustment``) and the result kept inside the numerical conversion
+    bounds.
     """
     factors = {
         "price": price_factor(price, config),
         "fit": fit_factor(fit_score, config),
         "format": np.asarray(format_multiplier, dtype=float),
         "segment": np.asarray(segment_factor, dtype=float),
+        "purchasing_power": np.asarray(purchasing_power_factor, dtype=float),
     }
     mean = np.asarray(tier_base, dtype=float) * clip_adjustment(factors, config)
     for value in factors.values():
@@ -337,6 +340,7 @@ class ConversionPosterior:
     own_viewers: float
     own_sales: float
     weight_on_own_data: float
+    purchasing_power_factor: float = 1.0
 
     @property
     def mean(self) -> float:
@@ -352,13 +356,14 @@ def conversion_posterior(
     config: ModelConfig,
     product_type: Optional[str] = None,
     segment_factor: float = 1.0,
+    purchasing_power_factor: float = 1.0,
 ) -> ConversionPosterior:
     """Build the Beta posterior over conversion for one product.
 
     Conversion is per viewer of the promotion posts. The prior mean p0 is the
-    base rate for the follower count times the price, fit, format and segment
-    multipliers, with the stack of fit x format x segment clipped to the
-    configured band.
+    base rate for the follower count times the price, fit, format, segment and
+    purchasing power multipliers, with the stack of fit x format x segment x
+    purchasing power clipped to the configured band.
 
     The prior is worth a fixed number of pseudo-sales k (default 5), which is
     m = k / p0 pseudo-viewers: Beta(k, m - k). Own data adds ``sales``
@@ -372,13 +377,16 @@ def conversion_posterior(
         "fit": float(fit_factor(fit_score, config)),
         "format": format_factor(product_type, config),
         "segment": float(segment_factor),
+        "purchasing_power": float(purchasing_power_factor),
     }
     stacked = 1.0
     for name in config.clipped_multipliers:
-        stacked *= factors[name]
+        stacked *= factors.get(name, 1.0)
     clip = float(clip_adjustment(factors, config))
     p0 = float(
-        prior_mean_conversion(base, price, fit_score, config, factors["format"], segment_factor)
+        prior_mean_conversion(
+            base, price, fit_score, config, factors["format"], segment_factor, purchasing_power_factor
+        )
     )
     pseudo_sales = float(config.prior_pseudo_sales)
     m = pseudo_sales / p0
@@ -407,4 +415,5 @@ def conversion_posterior(
         own_viewers=own_viewers,
         own_sales=own_sales,
         weight_on_own_data=shrinkage_weight(own_viewers, m),
+        purchasing_power_factor=float(purchasing_power_factor),
     )

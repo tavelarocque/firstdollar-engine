@@ -39,6 +39,7 @@ from .conversion import (
 )
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
+from .signals import purchasing_power_factor, resolve_reach
 
 PERCENTILES = (10.0, 50.0, 90.0)
 
@@ -60,29 +61,21 @@ def stream(seed: int, *labels: str) -> np.random.Generator:
 
 
 def reach_sigma(audience: Audience, config: ModelConfig) -> float:
-    """Lognormal sigma of 30-day reach from the creator's post-to-post variability.
+    """Lognormal sigma of 30-day reach under the configured reach source.
 
-    Per-post coefficient of variation cv = std / mean. The campaign total over
-    k promotion posts with pairwise correlation rho has
-    cv_total^2 = cv^2 x (1 + (k - 1) x rho) / k, and a lognormal with that cv
-    has sigma = sqrt(ln(1 + cv_total^2)). Falls back to the config default when
-    the profile has no variability data.
+    See ``signals.resolve_reach``: it comes from the creator's post-to-post
+    variability, or from the fallback when there is no variability data.
     """
-    low, high = config.reach_sigma_bounds
-    std = audience.std_views_per_post
-    if std is None or std <= 0 or audience.avg_views_per_post <= 0:
-        return float(min(max(config.reach_sigma_fallback, low), high))
-    cv2 = (std / audience.avg_views_per_post) ** 2
-    k = max(float(config.planned_promotions), 1.0)
-    rho = min(max(config.promo_view_correlation, 0.0), 1.0)
-    cv2_total = cv2 * (1.0 + (k - 1.0) * rho) / k
-    sigma = math.sqrt(math.log1p(cv2_total))
-    return float(min(max(sigma, low), high))
+    return resolve_reach(audience, config).sigma
 
 
 def reach_centre(audience: Audience, config: ModelConfig) -> float:
-    """Expected 30-day audience reach: avg views per post x promotions x overlap discount."""
-    return audience.avg_views_per_post * config.planned_promotions * config.overlap_discount
+    """Expected 30-day reach: views per post x promotions x overlap discount.
+
+    Views per post come from the configured reach source, see
+    ``signals.resolve_reach``.
+    """
+    return resolve_reach(audience, config).centre
 
 
 def lognormal_reach(centre, sigma, z: np.ndarray) -> np.ndarray:
@@ -130,6 +123,8 @@ class ProductSimulation:
     segment_multiplier: float
     reach_centre: float
     reach_sigma: float
+    reach_source: str
+    reach_note: str
     capacity: Optional[int]
     feasible: bool
     reach: np.ndarray
@@ -211,10 +206,11 @@ def simulate_product(
         config,
         product_type=product.type,
         segment_factor=share_multiplier,
+        purchasing_power_factor=purchasing_power_factor(profile.audience, config),
     )
     fit_sd = shrinkage.sd_after
-    centre = reach_centre(profile.audience, config)
-    sigma = reach_sigma(profile.audience, config)
+    reach_model = resolve_reach(profile.audience, config)
+    centre, sigma = reach_model.centre, reach_model.sigma
 
     z = stream(seed, run, "reach", normalise_segment(product.target_segment)).standard_normal(n)
     reach = lognormal_reach(centre, sigma, z)
@@ -247,6 +243,7 @@ def simulate_product(
             config,
             posterior.format_factor,
             posterior.segment_factor,
+            posterior.purchasing_power_factor,
         )
         alpha, beta = beta_parameters(prior_draws, posterior.own_viewers, posterior.own_sales, config)
         beta = np.broadcast_to(np.asarray(beta, dtype=float), (n,))
@@ -284,6 +281,8 @@ def simulate_product(
         segment_multiplier=share_multiplier,
         reach_centre=centre,
         reach_sigma=sigma,
+        reach_source=reach_model.source,
+        reach_note=reach_model.note,
         capacity=capacity,
         feasible=feasible,
         reach=reach,

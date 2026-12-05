@@ -253,7 +253,7 @@ def test_every_ticket_has_drivers_that_multiply_back_to_the_final_rate():
     for ticket in report["tickets"]:
         drivers = ticket["drivers"]
         assert [step["key"] for step in drivers["steps"]] == [
-            "price", "fit", "fit_shrinkage", "format", "segment", "clip", "own_data",
+            "price", "fit", "fit_shrinkage", "format", "segment", "purchasing_power", "clip", "own_data",
         ]
         assert product_of_drivers(drivers) == pytest.approx(drivers["final_rate"], rel=1e-9)
         assert drivers["steps"][-1]["rate_after"] == pytest.approx(drivers["final_rate"], rel=1e-9)
@@ -297,7 +297,7 @@ def test_drivers_show_the_clip_when_it_binds():
     assert not tickets["Plain"]["drivers"]["clipped"]
     assert all(
         plain[key]["value"] == pytest.approx(1.0)
-        for key in ("fit", "fit_shrinkage", "format", "segment", "clip", "own_data")
+        for key in ("fit", "fit_shrinkage", "format", "segment", "purchasing_power", "clip", "own_data")
     )
     assert "No own sales data" in plain["own_data"]["reason"]
     for name in tickets:
@@ -326,7 +326,7 @@ def test_cli_json_prints_the_full_output_for_the_report_and_the_platform(capsys)
     for key in ("tickets", "best_pair", "pairs", "winners_curse", "calibration", "assumptions", "summary"):
         assert key in document
     for ticket in document["tickets"]:
-        assert len(ticket["drivers"]["steps"]) == 7
+        assert len(ticket["drivers"]["steps"]) == 8
         assert len(ticket["fan_chart"]["day"]) == len(ticket["fan_chart"]["p50"]) == 31
         assert {"mean", "median", "p10", "p90"} <= set(ticket["revenue"])
     assert set(document["best_pair"]) >= {"products", "revenue", "sharpe_like", "time_split"}

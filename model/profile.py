@@ -11,7 +11,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from datetime import date as _date
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import priors
 
@@ -40,8 +41,49 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class Post:
+    """One of the creator's own posts, as the platform dashboard reports it.
+
+    ``sponsored`` posts and posts tagged as excluded (see priors.py) are left
+    out of the reach fit. ``tags`` are free labels such as "immature" or
+    "comment_spike_unexplained".
+    """
+
+    views: float
+    date: Optional[str] = None
+    label: str = ""
+    likes: Optional[float] = None
+    comments: Optional[float] = None
+    reposts: Optional[float] = None
+    shares: Optional[float] = None
+    sponsored: bool = False
+    tags: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GrowthWindow:
+    """Follower change over the last ``days`` days: net, and gross new follows."""
+
+    days: float
+    net_followers: Optional[float] = None
+    gross_follows: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Share:
+    """One row of a breakdown: a label and its share of the audience (0 to 1)."""
+
+    label: str
+    share: float
+
+
+@dataclass(frozen=True)
 class Audience:
-    """Platform aggregates for the creator's own audience."""
+    """Platform aggregates for the creator's own audience.
+
+    ``views_source`` says where ``avg_views_per_post`` came from: "profile"
+    when the profile states it, "posts" when it was computed from the posts.
+    """
 
     platform: str
     followers: float
@@ -50,6 +92,12 @@ class Audience:
     posts_last_90_days: Optional[float] = None
     engagement_rate: Optional[float] = None
     segments: List[Segment] = field(default_factory=list)
+    posts: List[Post] = field(default_factory=list)
+    growth: List[GrowthWindow] = field(default_factory=list)
+    countries: List[Share] = field(default_factory=list)
+    gender: List[Share] = field(default_factory=list)
+    languages: List[Share] = field(default_factory=list)
+    views_source: str = "profile"
 
 
 @dataclass(frozen=True)
@@ -100,6 +148,13 @@ class Profile:
     creator: Dict[str, Any] = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict)
+    factors: Any = None
+    sources: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def missing_fields(self) -> List[str]:
+        """Field paths the profile's ``sources`` map marks as missing."""
+        return sorted(path for path, source in self.sources.items() if source == "missing")
 
     def segment_share(self, segment_name: str) -> Optional[float]:
         """Share of the audience in the named segment, if the profile has it."""
@@ -191,16 +246,144 @@ def _parse_fit(value: Any, path: str, problems: List[str]):
     return mean, None, "number"
 
 
+def parse_date(value: Any) -> Optional[_date]:
+    """Read a YYYY-MM-DD date string, or return None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return _date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+def post_counts_for_reach(post: Post, excluded_tags: Tuple[str, ...] = priors.POST_TAGS_EXCLUDED_FROM_REACH) -> bool:
+    """True if a post is organic, settled and has views, so the reach fit can use it."""
+    return (not post.sponsored) and post.views > 0 and not (set(post.tags) & set(excluded_tags))
+
+
+def _parse_posts(data: Any, problems: List[str], warnings: List[str]) -> List[Post]:
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        problems.append("audience.posts must be a list")
+        return []
+    posts: List[Post] = []
+    undated = 0
+    for i, item in enumerate(data):
+        path = "audience.posts[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        before = len(problems)
+        views = _number(item, "views", path, problems, minimum=0)
+        counts = {
+            key: _number(item, key, path, problems, required=False, minimum=0)
+            for key in ("likes", "comments", "reposts", "shares")
+        }
+        sponsored = item.get("sponsored", False)
+        if sponsored is None:
+            sponsored = False
+        if not isinstance(sponsored, bool):
+            problems.append(path + ".sponsored must be true or false")
+        tags = item.get("tags") or []
+        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+            problems.append(path + ".tags must be a list of strings")
+            tags = []
+        when = item.get("date")
+        if when is not None and parse_date(when) is None:
+            problems.append(path + ".date must look like 2026-11-30, got %r" % (when,))
+        if when is None:
+            undated += 1
+        if len(problems) > before:
+            continue
+        posts.append(
+            Post(
+                views=views,
+                date=None if when is None else when.strip()[:10],
+                label=str(item.get("label") or ""),
+                sponsored=sponsored,
+                tags=tuple(tag.strip().lower() for tag in tags if tag.strip()),
+                **counts,
+            )
+        )
+    if undated and posts:
+        warnings.append(
+            "%d of the audience.posts have no date: they get full weight in the intent rates" % undated
+        )
+    return posts
+
+
+def _parse_growth(data: Any, problems: List[str]) -> List[GrowthWindow]:
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        problems.append("audience.growth must be a list")
+        return []
+    windows: List[GrowthWindow] = []
+    for i, item in enumerate(data):
+        path = "audience.growth[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        before = len(problems)
+        days = _number(item, "days", path, problems, minimum=0, exclusive_minimum=True)
+        net = _number(item, "net_followers", path, problems, required=False)
+        gross = _number(item, "gross_follows", path, problems, required=False, minimum=0)
+        if len(problems) == before:
+            windows.append(GrowthWindow(days=days, net_followers=net, gross_follows=gross))
+    return sorted(windows, key=lambda window: window.days)
+
+
+def _parse_shares(data: Any, path: str, problems: List[str], warnings: List[str]) -> List[Share]:
+    """Read a breakdown list of {label, share}. Rows with a null share are skipped."""
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        problems.append(path + " must be a list")
+        return []
+    rows: List[Share] = []
+    for i, item in enumerate(data):
+        item_path = "%s[%d]" % (path, i)
+        if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not item["label"].strip():
+            problems.append(item_path + " needs a label")
+            continue
+        share = _number(item, "share", item_path, problems, required=False, minimum=0, maximum=1)
+        if share is not None:
+            rows.append(Share(label=item["label"].strip(), share=share))
+    if sum(row.share for row in rows) > 1.02:
+        warnings.append(
+            "%s shares add up to %.2f: shares are fractions (0.29, not 29)" % (path, sum(r.share for r in rows))
+        )
+    return rows
+
+
 def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Optional[Audience]:
     if not isinstance(data, dict):
         problems.append("audience is missing: it must be an object")
         return None
     followers = _number(data, "followers", "audience", problems, minimum=0)
+    posts = _parse_posts(data.get("posts"), problems, warnings)
+    growth = _parse_growth(data.get("growth"), problems)
+    countries = _parse_shares(data.get("countries"), "audience.countries", problems, warnings)
+    gender = _parse_shares(data.get("gender"), "audience.gender", problems, warnings)
+    languages = _parse_shares(data.get("languages"), "audience.languages", problems, warnings)
+
+    # Views per post can come from the profile or, when it is not stated, from
+    # the posts themselves (enough usable ones are needed).
+    usable_views = [post.views for post in posts if post_counts_for_reach(post)]
+    views_source = "profile"
+    if data.get("avg_views_per_post") is None and len(usable_views) >= priors.MIN_POSTS_FOR_REACH_FIT:
+        views_source = "posts"
+        mean = sum(usable_views) / len(usable_views)
+        variance = sum((v - mean) ** 2 for v in usable_views) / (len(usable_views) - 1)
+        data = dict(data, avg_views_per_post=mean)
+        if data.get("std_views_per_post") is None:
+            data["std_views_per_post"] = variance ** 0.5
     avg_views = _number(
         data, "avg_views_per_post", "audience", problems, minimum=0, exclusive_minimum=True
     )
     std_views = _number(data, "std_views_per_post", "audience", problems, required=False, minimum=0)
-    posts = _number(data, "posts_last_90_days", "audience", problems, required=False, minimum=0)
+    posts_90 = _number(data, "posts_last_90_days", "audience", problems, required=False, minimum=0)
     engagement = _number(
         data, "engagement_rate", "audience", problems, required=False, minimum=0, maximum=1
     )
@@ -237,9 +420,15 @@ def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Opti
         followers=followers,
         avg_views_per_post=avg_views,
         std_views_per_post=std_views,
-        posts_last_90_days=posts,
+        posts_last_90_days=posts_90,
         engagement_rate=engagement,
         segments=segments,
+        posts=posts,
+        growth=growth,
+        countries=countries,
+        gender=gender,
+        languages=languages,
+        views_source=views_source,
     )
 
 
@@ -368,6 +557,13 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
     past_sales = _parse_past_sales(data.get("past_sales"), problems)
     candidates = _parse_candidates(data.get("candidate_products"), audience, problems, warnings)
     _soft_checks(data, warnings)
+    sources: Dict[str, str] = {}
+    raw_sources = data.get("sources")
+    if raw_sources is not None:
+        if isinstance(raw_sources, dict) and all(isinstance(v, str) for v in raw_sources.values()):
+            sources = {str(key): value for key, value in raw_sources.items()}
+        else:
+            problems.append('sources must be an object of field path to text, like {"audience.followers": "dashboard"}')
     if problems or audience is None or constraints is None:
         raise ProfileError(problems or ["the profile is incomplete"])
     creator = data.get("creator") if isinstance(data.get("creator"), dict) else {}
@@ -379,6 +575,8 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
         creator=dict(creator),
         warnings=warnings,
         raw=data,
+        factors=data.get("factors"),
+        sources=sources,
     )
 
 

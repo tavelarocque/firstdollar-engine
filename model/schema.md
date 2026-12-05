@@ -10,7 +10,7 @@ Legend: **required** means the model refuses to run without it and tells you wha
 
 | Field | Type | Status | Notes |
 |---|---|---|---|
-| `schema_version` | integer | optional | Currently 1. |
+| `schema_version` | integer | optional | Currently 2. Version 2 adds per-post data, growth, country mix, `factors` and `sources`. Version 1 profiles load unchanged. |
 | `creator` | object | display | `handle`, `name`. Copied into the output. |
 | `experiences` | list | display | See below. |
 | `skills` | list | display | See below. |
@@ -20,6 +20,8 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | `audience` | object | **required** | See below. |
 | `past_sales` | object or null | optional | See below. |
 | `candidate_products` | list | **required** | At least one. See below. |
+| `factors` | object or null | display | Reserved for the interview factor scores, each with a quote behind it. Carried through to the output untouched. Leave as `null` until they are scored. |
+| `sources` | object | optional | Where each value came from, keyed by field path. See below. |
 
 ## experiences[]
 
@@ -60,16 +62,57 @@ Legend: **required** means the model refuses to run without it and tells you wha
 |---|---|---|---|
 | `platform` | string | display | For example `instagram`, `linkedin`. |
 | `followers` | number, 0 or more | **required** | Sets the conversion prior, interpolated smoothly between Stan's follower tiers. |
-| `avg_views_per_post` | number, above 0 | **required** | Reach centre = this x planned promotions x overlap discount. |
+| `avg_views_per_post` | number, above 0 | **required**, unless `posts` lists at least 10 usable posts | Reach centre = this x planned promotions x overlap discount. If it is null and there are enough posts, it is computed from them (and so is `std_views_per_post`). |
 | `std_views_per_post` | number, 0 or more | optional | Spread of the reach distribution. If missing, a fallback sigma of 0.5 is used. |
 | `posts_last_90_days` | number | display | Posting cadence. |
 | `engagement_rate` | number 0 to 1 | display | As a fraction, so 4.5% is 0.045. |
 | `segments` | list | optional | Each: `name` (string), `share` (0 to 1), `description`. Effective reach for a product = reach x its segment's share (floored at 0.1) x 2.0, applied as a conversion multiplier. Products that name the same segment share reach draws. |
+| `posts` | list | optional | The creator's own recent posts. See below. With at least 10 usable posts, a lognormal fit to their views replaces the aggregate view numbers as the reach model, and the output says so. |
+| `growth` | list | optional | Follower growth windows. See below. Reported as momentum; not used in ranking. |
+| `countries` | list | optional | Each item: `label` (country name), `share` (0 to 1). Drives the purchasing power multiplier on conversion. The share the platform does not list is counted at the default tier. |
+| `gender`, `languages` | lists | display | Each item: `label` (string), `share` (0 to 1). |
 | `job_titles`, `industries`, `seniority`, `locations`, `age_bands` | lists | display | Each item: `label` (string), `share` (0 to 1). |
+
+All shares are fractions: 29.1% is `0.291`.
+
+## audience.posts[]
+
+Aggregate counts for one post, as the creator's own dashboard shows them.
+
+| Field | Type | Status | Notes |
+|---|---|---|---|
+| `views` | number, 0 or more | **required** | Views of the post. |
+| `date` | string `YYYY-MM-DD` | optional | Used for recency weighting of the intent rates. |
+| `label` | string | display | Caption or short name. |
+| `likes`, `comments`, `reposts`, `shares` | numbers | optional | `shares` and `comments` feed the intent rates. |
+| `sponsored` | boolean | optional | Default false. Sponsored posts are left out of the reach fit and the intent rates. |
+| `tags` | list of strings | optional | Free labels. `immature` (too young for its view count to have settled) excludes the post from the reach fit. Any tagged organic post is listed under `signals.intent.flagged_posts`, for example with `comment_spike_unexplained`. |
+
+A post is usable for the reach fit if it is not sponsored, has views above 0 and carries no excluded tag.
+
+## audience.growth[]
+
+| Field | Type | Status | Notes |
+|---|---|---|---|
+| `days` | number, above 0 | **required** | Length of the window, for example 7, 30 or 90. |
+| `net_followers` | number | optional | Net change in followers over the window. |
+| `gross_follows` | number, 0 or more | optional | New follows before unfollows. Retention = `net_followers` / `gross_follows`. |
+
+## sources
+
+An object mapping a field path to a short note on where the value came from. The value `"missing"` marks a field the data does not cover; those paths are listed in the output under `missing_fields`. A real zero (no sales yet, no email list) is a value with a source, not a missing field.
+
+```json
+"sources": {
+  "audience.followers": "instagram dashboard, captured 2026-12-05",
+  "constraints.hours_per_week": "missing",
+  "past_sales": "creator statement: lifetime sales 0"
+}
+```
 
 ## past_sales
 
-Leave as `null` (or all fields null) if the creator has never sold anything.
+Leave as `null` (or all fields null) if the creator has never sold anything. `{"count": 0, "viewers": 0}` also means no history. Without a history the output says that conversion is prior-only until the first launch.
 
 | Field | Type | Status | Used for |
 |---|---|---|---|
@@ -118,7 +161,11 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 |---|---|
 | `model_version`, `seed`, `n_draws`, `horizon_days` | Run metadata. The seed is always recorded, so any run can be repeated. |
 | `ranking_metric`, `ranking_near_tie`, `ranking_tie_break`, `rank_basis` | How tickets are ordered: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`. Under `p_sale`, products within `ranking_near_tie` (0.02 = 2 points) of the leader are ordered by expected revenue. Remaining ties go to revenue per creator-hour. Ranks come from the selection run. |
-| `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. |
+| `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. `audience.views_source` is `profile` or `posts`. |
+| `reach_source`, `reach_note` | Where reach came from: `posts` (lognormal fit to the creator's own organic posts), `profile` (average views per post) or `tier` (typical reach for the follower count). The note is one sentence for display. |
+| `conversion_basis`, `conversion_note` | `prior_only` when there is no sales history, with a note that says conversion is prior-only until the first launch. Otherwise `prior_and_own_sales`. |
+| `signals` | Read from the creator's own platform data, see below. |
+| `factors`, `sources`, `missing_fields` | `factors` and `sources` as given in the profile; `missing_fields` lists the paths marked `"missing"`. |
 | `tickets` | Trade tickets, best first by the ranking metric. Infeasible products are last. |
 | `winners_curse` | Winner's curse check: `winner`, `metric`, `selection_estimate`, `resimulated_estimate`, `change`, `relative_change`, `expected_revenue` (`selection`, `resimulated`, `change`), `resimulated` (names), `reference`. Null if the correction is off. |
 | `best_pair` | The pair with the best Sharpe-like ratio (heuristic), or null. |
@@ -144,8 +191,8 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget` | Time cost. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
-| `reach` | `centre` (viewers of the promotion posts), `effective_centre` (inside the target segment), `sigma`, `p10`, `p50`, `p90`. |
-| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `reach` | `centre` (viewers of the promotion posts), `effective_centre` (inside the target segment), `sigma`, `source`, `source_note`, `p10`, `p50`, `p90`. |
+| `conversion` | Purchases per viewer of the promotion posts: `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
 | `drivers` | Waterfall from the base rate to the final rate, see below. |
 | `key_risk`, `notes` | Plain sentences. |
 | `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
@@ -158,9 +205,18 @@ Made to render as a waterfall. `base_rate` times every step's `value` equals `fi
 |---|---|
 | `unit` | Purchases per viewer of the promotion posts. |
 | `base_rate`, `base_reason` | The rate implied by Stan's figures for this follower count, and where it comes from. |
-| `steps[]` | In order: `price`, `fit`, `fit_shrinkage`, `format`, `segment`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
+| `steps[]` | In order: `price`, `fit`, `fit_shrinkage`, `format`, `segment`, `purchasing_power`, `clip`, `own_data`. Each has `key`, `label`, `value` (the multiplier), `rate_after` (the running rate) and `reason` (one line). |
 | `final_rate` | The conversion rate the simulation is centred on (the posterior mean). |
-| `clipped` | True if the stack of fit x format x segment hit the 0.33 to 3.0 band. |
+| `clipped` | True if the stack of fit x format x segment x purchasing power hit the 0.33 to 3.0 band. |
+
+## signals
+
+| Field | Notes |
+|---|---|
+| `reach` | `source`, `note`, `centre`, `sigma`, `tier_prior_centre` (what the follower-tier prior would give), `posts_listed`, `posts_used`, `posts_needed`, `posts_excluded[]` (`label`, `date`, `views`, `reason`) and `post_fit` (`n`, `median`, `geometric_mean`, `log_sd`, `implied_mean`, `sample_mean`, `sample_sd`), or null without posts. |
+| `purchasing_power` | `index` (sum of share x tier weight), `multiplier` (what conversion was multiplied by), `applied_to`, `tier_shares`, `tier_weights`, `unlisted_share`, `defaulted_countries`. Null without a country mix. The weights are assumptions. |
+| `intent` | `share_rate` and `comment_rate`: shares and comments per view, pooled over the usable organic posts and weighted by recency (`half_life_days`, default 90). Also the unweighted rates, `posts_used`, and `flagged_posts[]` (tagged organic posts with their own rates and the ratio to the norm). Not used in ranking. |
+| `momentum` | `windows[]` with `days`, `net_followers`, `gross_follows`, `retention`. Not used in ranking. |
 
 ## best_pair and pairs[]
 

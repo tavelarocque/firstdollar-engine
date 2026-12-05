@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
-MODEL_VERSION = "0.4.0"
+MODEL_VERSION = "0.5.0"
 
 STAN_SOURCE_URL = "https://stan.store/blog/state-of-the-creator-economy"
 
@@ -117,6 +117,27 @@ REACH_SIGMA_FALLBACK: float = 0.5
 # ASSUMPTION: sigma is clamped to this range so one odd analytics export cannot
 # make the reach distribution degenerate or explosive.
 REACH_SIGMA_BOUNDS: Tuple[float, float] = (0.1, 1.5)
+
+# Where 30-day reach comes from:
+#   "auto"     the lognormal fit to the profile's own posts when it lists at
+#              least MIN_POSTS_FOR_REACH_FIT usable posts, else "profile"
+#   "posts"    the fit to the profile's own posts (falls back like "auto"
+#              when there are too few)
+#   "profile"  audience.avg_views_per_post and std_views_per_post
+#   "tier"     the typical reach for the follower count (the prior the
+#              conversion rate is calibrated against), ignoring the person's
+#              own view numbers
+REACH_SOURCES: Tuple[str, ...] = ("auto", "posts", "profile", "tier")
+REACH_SOURCE: str = "auto"
+
+# ASSUMPTION: fewest usable posts for the fit to replace the aggregate
+# numbers. Below this a log-sd estimate is too noisy to trust.
+MIN_POSTS_FOR_REACH_FIT: int = 10
+
+# Posts left out of the reach fit: sponsored posts (paid distribution is not
+# organic reach) and posts carrying one of these tags. "immature" marks a post
+# too young for its view count to have settled.
+POST_TAGS_EXCLUDED_FROM_REACH: Tuple[str, ...] = ("immature",)
 
 # ASSUMPTION: correlation between the views of the promotion posts in one
 # launch. 1.0 means the whole campaign is as volatile as a single post (wide,
@@ -283,10 +304,51 @@ FIT_SHRINK_TAU_FLOOR: float = 0.1
 # more than 3x, and no stack of pessimistic ones can cut it below a third.
 MULTIPLIER_CLIP: Tuple[float, float] = (0.33, 3.0)
 
+# Purchasing power: prices are in US dollars, and a viewer in a lower-income
+# country is less likely to pay them. The audience's country mix gives an
+# index = sum of (share x weight), and conversion is multiplied by
+# index / PURCHASING_POWER_REFERENCE. It is applied to conversion only. Scaling
+# the price as well would count the same effect twice.
+# A profile with no country mix gets no adjustment.
+PURCHASING_POWER: bool = True
+
+# ASSUMPTION, NO SOURCE YET: relative chance that a viewer in each country
+# tier pays a US dollar price. Placeholders until we find data.
+PURCHASING_POWER_WEIGHTS: Dict[str, float] = {
+    "tier_1": 1.0,
+    "mid": 0.6,
+    "low": 0.25,
+}
+
+# ASSUMPTION: which tier a country is in. Keys are lower case. Add countries
+# here as they come up.
+COUNTRY_PURCHASING_TIER: Dict[str, str] = {
+    "united states": "tier_1",
+    "us": "tier_1",
+    "usa": "tier_1",
+    "canada": "tier_1",
+    "ca": "tier_1",
+    "united kingdom": "tier_1",
+    "uk": "tier_1",
+    "gb": "tier_1",
+    "australia": "tier_1",
+    "au": "tier_1",
+    "india": "low",
+    "in": "low",
+}
+
+# ASSUMPTION: tier for a country missing from the table above, and for the
+# share of the audience the platform does not list by country.
+PURCHASING_POWER_DEFAULT_TIER: str = "mid"
+
+# ASSUMPTION: the index of the audiences behind Stan's averages. 1.0 says they
+# are mostly tier 1, so any other mix can only lower conversion.
+PURCHASING_POWER_REFERENCE: float = 1.0
+
 # Which multipliers are inside the stack clip. Price is not in the stack: it
 # has its own clip (PRICE_MULTIPLIER_CLIP above). Add "price" here to put it
 # under the stack clip as well.
-CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment")
+CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment", "purchasing_power")
 
 # ASSUMPTION: the prior is worth this many pseudo-SALES. The equivalent number
 # of pseudo-viewers is m = PRIOR_PSEUDO_SALES / prior conversion rate for the
@@ -300,6 +362,15 @@ PRIOR_PSEUDO_SALES: float = 5.0
 
 # Numerical guard rails for the conversion mean (not a modelling choice).
 CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
+
+# ---------------------------------------------------------------------------
+# AUDIENCE SIGNALS (reported next to the tickets, not used in the ranking)
+# ---------------------------------------------------------------------------
+
+# Intent: shares per view and comments per view across the profile's organic
+# posts. ASSUMPTION: a post's weight halves every this many days, so recent
+# posts count for more.
+INTENT_HALF_LIFE_DAYS: float = 90.0
 
 # ---------------------------------------------------------------------------
 # CAPACITY AND CREATOR HOURS
@@ -500,6 +571,10 @@ class ModelConfig:
     reach_sigma_fallback: float = REACH_SIGMA_FALLBACK
     reach_sigma_bounds: Tuple[float, float] = REACH_SIGMA_BOUNDS
     promo_view_correlation: float = PROMO_VIEW_CORRELATION
+    reach_source: str = REACH_SOURCE
+    min_posts_for_reach_fit: int = MIN_POSTS_FOR_REACH_FIT
+    post_tags_excluded_from_reach: Tuple[str, ...] = POST_TAGS_EXCLUDED_FROM_REACH
+    intent_half_life_days: float = INTENT_HALF_LIFE_DAYS
     segment_relevance_factor: float = SEGMENT_RELEVANCE_FACTOR
     segment_share_floor: float = SEGMENT_SHARE_FLOOR
 
@@ -525,6 +600,15 @@ class ModelConfig:
     fit_shrink_tau_floor: float = FIT_SHRINK_TAU_FLOOR
     multiplier_clip: Tuple[float, float] = MULTIPLIER_CLIP
     clipped_multipliers: Tuple[str, ...] = CLIPPED_MULTIPLIERS
+    purchasing_power: bool = PURCHASING_POWER
+    purchasing_power_weights: Dict[str, float] = field(
+        default_factory=lambda: dict(PURCHASING_POWER_WEIGHTS)
+    )
+    country_purchasing_tier: Dict[str, str] = field(
+        default_factory=lambda: dict(COUNTRY_PURCHASING_TIER)
+    )
+    purchasing_power_default_tier: str = PURCHASING_POWER_DEFAULT_TIER
+    purchasing_power_reference: float = PURCHASING_POWER_REFERENCE
     prior_pseudo_sales: float = PRIOR_PSEUDO_SALES
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 

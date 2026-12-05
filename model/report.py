@@ -13,6 +13,7 @@ from .conversion import fit_factor, revenue_anchor, tier_for_followers, tier_lab
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
+from .signals import audience_signals, purchasing_power
 from .simulate import (
     ProductSimulation,
     metric_value,
@@ -22,6 +23,12 @@ from .simulate import (
 )
 
 MAX_PAIRS_IN_REPORT = 10
+
+PRIOR_ONLY_NOTE = (
+    "No sales history: conversion is prior-only until the first launch. It rests on "
+    "Stan's averages and the adjustments in the drivers, not on this person's own buyers."
+)
+OWN_SALES_NOTE = "Conversion blends the prior with this person's own sales history."
 
 RANKING_LABELS = {
     "p_sale": "chance of at least one sale",
@@ -165,8 +172,37 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
             relevance,
         )
 
-    stack_label = " x ".join(config.clipped_multipliers)
-    unclipped = post.base_conversion * post.price_factor * post.fit_factor * post.format_factor * post.segment_factor
+    power = purchasing_power(profile.audience, config)
+    if power is None:
+        power_reason = "No country mix in the profile: no adjustment."
+    elif not power.applied:
+        power_reason = "Purchasing power adjustment is switched off (index %.2f)." % power.index
+    else:
+        mix = ", ".join(
+            "%.0f%% %s" % (100 * share, tier.replace("_", " "))
+            for tier, share in sorted(power.tier_shares.items(), key=lambda item: -item[1])
+            if share > 0
+        )
+        power_reason = (
+            "Audience by country: %s (%.0f%% not listed, counted as %s). Purchasing power index %.2f "
+            "against a tier 1 audience. The weights are assumptions with no source yet."
+            % (
+                mix,
+                100 * power.unlisted_share,
+                config.purchasing_power_default_tier.replace("_", " "),
+                power.index,
+            )
+        )
+
+    stack_label = " x ".join(name.replace("_", " ") for name in config.clipped_multipliers)
+    unclipped = (
+        post.base_conversion
+        * post.price_factor
+        * post.fit_factor
+        * post.format_factor
+        * post.segment_factor
+        * post.purchasing_power_factor
+    )
     clip_value = post.prior_mean / unclipped
     if abs(clip_value - 1.0) < 1e-9:
         clip_reason = "Stacked %s multiplier %.2f is inside the %g to %g band: no adjustment." % (
@@ -204,6 +240,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         ("fit_shrinkage", "Fit shrinkage", post.fit_factor / raw_fit_factor, shrink_reason),
         ("format", "Format demand", post.format_factor, format_reason),
         ("segment", "Target segment", post.segment_factor, segment_reason),
+        ("purchasing_power", "Purchasing power", post.purchasing_power_factor, power_reason),
         ("clip", "Multiplier clip", clip_value, clip_reason),
         ("own_data", "Own sales data", post.mean / post.prior_mean, own_reason),
     ]
@@ -322,6 +359,8 @@ def build_ticket(
             "centre": round(sim.reach_centre, 1),
             "effective_centre": round(sim.effective_reach_centre, 1),
             "sigma": round(sim.reach_sigma, 4),
+            "source": sim.reach_source,
+            "source_note": sim.reach_note,
             "p10": round(float(reach_p10), 1),
             "p50": round(float(reach_p50), 1),
             "p90": round(float(reach_p90), 1),
@@ -337,6 +376,7 @@ def build_ticket(
             "format_factor": round(post.format_factor, 4),
             "segment_share_used": round(sim.segment_share_used, 4),
             "segment_factor": round(post.segment_factor, 4),
+            "purchasing_power_factor": round(post.purchasing_power_factor, 4),
             "stacked_multiplier": round(post.stacked_multiplier, 4),
             "clip_factor": round(post.clip_factor, 4),
             "prior_mean": _rate(post.prior_mean),
@@ -392,6 +432,14 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "planned_promotions": config.planned_promotions,
         "overlap_discount": config.overlap_discount,
         "reach_sigma_fallback": config.reach_sigma_fallback,
+        "reach_source": config.reach_source,
+        "min_posts_for_reach_fit": config.min_posts_for_reach_fit,
+        "post_tags_excluded_from_reach": list(config.post_tags_excluded_from_reach),
+        "intent_half_life_days": config.intent_half_life_days,
+        "purchasing_power": config.purchasing_power,
+        "purchasing_power_weights": dict(config.purchasing_power_weights),
+        "purchasing_power_default_tier": config.purchasing_power_default_tier,
+        "purchasing_power_reference": config.purchasing_power_reference,
         "promo_view_correlation": config.promo_view_correlation,
         "price_anchor": config.overall_avg_per_sale,
         "price_elasticity": config.price_elasticity,
@@ -472,6 +520,8 @@ def build_report(
             tickets.append(build_ticket(sim, profile, config, i + 1))
     tier = tier_for_followers(profile.audience.followers)
     budget = profile.constraints.hours_per_week * config.weeks_per_month
+    signals = audience_signals(profile, config)
+    prior_only = profile.past_sales is None
     report: Dict[str, Any] = {
         "model_version": priors.MODEL_VERSION,
         "seed": seed,
@@ -488,6 +538,7 @@ def build_report(
             "platform": profile.audience.platform,
             "followers": profile.audience.followers,
             "avg_views_per_post": profile.audience.avg_views_per_post,
+            "views_source": profile.audience.views_source,
             "tier": tier,
             "tier_label": tier_label(tier),
             "stan_tier_mean_monthly_revenue": config.tier_monthly_revenue[tier],
@@ -497,6 +548,14 @@ def build_report(
         },
         "constraints": asdict(profile.constraints),
         "hours_budget_30_days": budget,
+        "reach_source": signals["reach"]["source"],
+        "reach_note": signals["reach"]["note"],
+        "conversion_basis": "prior_only" if prior_only else "prior_and_own_sales",
+        "conversion_note": PRIOR_ONLY_NOTE if prior_only else OWN_SALES_NOTE,
+        "signals": signals,
+        "factors": profile.factors,
+        "sources": dict(profile.sources),
+        "missing_fields": profile.missing_fields,
         "tickets": tickets,
         "winners_curse": _winners_curse(sims, fresh, config),
         "best_pair": _pair_dict(pairs[0], budget) if pairs else None,
@@ -507,6 +566,56 @@ def build_report(
     }
     report["summary"] = format_summary(report)
     return report
+
+
+def _percent(value: Optional[float], digits: int = 0) -> str:
+    return "n/a" if value is None else "%.*f%%" % (digits, 100 * value)
+
+
+def _signal_lines(report: Dict[str, Any]) -> List[str]:
+    """Plain-text lines for the audience signals block of the summary."""
+    signals = report.get("signals") or {}
+    lines: List[str] = []
+    momentum = signals.get("momentum")
+    if momentum:
+        parts = [
+            "%gd %s" % (w["days"], _percent(w["retention"]))
+            for w in momentum["windows"]
+            if w["retention"] is not None
+        ]
+        if parts:
+            lines.append("    Momentum (net followers / new follows): %s. Not used in ranking." % ", ".join(parts))
+    intent = signals.get("intent")
+    if intent:
+        lines.append(
+            "    Intent over %d organic posts (%g-day half-life): shares per view %s, comments per view %s. "
+            "Not used in ranking."
+            % (
+                intent["posts_used"],
+                intent["half_life_days"],
+                _percent(intent["share_rate"], 2),
+                _percent(intent["comment_rate"], 3),
+            )
+        )
+        for post in intent["flagged_posts"]:
+            lines.append(
+                "      Flagged post %r [%s]: comments per view %s, shares per view %s."
+                % (
+                    post["label"],
+                    ", ".join(post["tags"]),
+                    _percent(post["comment_rate"], 2),
+                    _percent(post["share_rate"], 2),
+                )
+            )
+    power = signals.get("purchasing_power")
+    if power:
+        lines.append(
+            "    Purchasing power index %.2f from the country mix, applied to %s (assumed weights)."
+            % (power["index"], power["applied_to"])
+        )
+    if report.get("factors") is None and "factors" in (report.get("missing_fields") or []):
+        lines.append("    Factors: not scored yet.")
+    return lines
 
 
 def _dollars(value: float) -> str:
@@ -565,8 +674,12 @@ def format_summary(report: Dict[str, Any]) -> str:
             if report.get("ranking_near_tie")
             else "ties broken by revenue per creator-hour",
         ),
-        "",
     ]
+    if report.get("reach_note"):
+        lines.append(report["reach_note"])
+    if report.get("conversion_basis") == "prior_only":
+        lines.append(report["conversion_note"])
+    lines.append("")
     for ticket in report["tickets"]:
         revenue = ticket["revenue"]
         lines.append(
@@ -665,6 +778,15 @@ def format_summary(report: Dict[str, Any]) -> str:
             )
         lines.append("")
 
+    signal_lines = _signal_lines(report)
+    if signal_lines:
+        lines.append("AUDIENCE SIGNALS")
+        lines.extend(signal_lines)
+        lines.append("")
+    if report.get("missing_fields"):
+        lines.append("MISSING FROM THE PROFILE")
+        lines.extend("  - " + path for path in report["missing_fields"])
+        lines.append("")
     if report.get("warnings"):
         lines.append("PROFILE WARNINGS")
         lines.extend("  - " + warning for warning in report["warnings"])
@@ -695,6 +817,11 @@ def run_model(
         raise ValueError(
             "unknown ranking metric %r: use one of %s"
             % (config.ranking_metric, ", ".join(priors.RANKING_METRICS))
+        )
+    if config.reach_source not in priors.REACH_SOURCES:
+        raise ValueError(
+            "unknown reach source %r: use one of %s"
+            % (config.reach_source, ", ".join(priors.REACH_SOURCES))
         )
     seed = resolve_seed(seed)
     sims = simulate_profile(profile, config, seed)

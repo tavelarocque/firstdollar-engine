@@ -19,7 +19,7 @@ from dataclasses import replace
 from typing import List, Optional
 
 from .calibration import calibrate, format_calibration_table, suggest_typical_reach
-from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
+from .priors import DEFAULT_CONFIG, RANKING_METRICS, REACH_SOURCES, ModelConfig
 from .profile import ProfileError, load_profile
 from .report import run_model
 
@@ -34,6 +34,7 @@ def _config_from_args(args: argparse.Namespace) -> ModelConfig:
         ("pseudo_sales", "prior_pseudo_sales"),
         ("elasticity", "price_elasticity"),
         ("rank_by", "ranking_metric"),
+        ("reach_source", "reach_source"),
     ):
         value = getattr(args, arg_name, None)
         if value is not None:
@@ -69,6 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=RANKING_METRICS,
         default=None,
         help="ranking metric (default p_sale: chance of at least one sale)",
+    )
+
+    run.add_argument(
+        "--reach-source",
+        choices=REACH_SOURCES,
+        default=None,
+        help="where reach comes from (default auto: the profile's own posts when it lists "
+        "enough, else its average views; tier ignores the person's own view numbers)",
     )
 
     cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")
