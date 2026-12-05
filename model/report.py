@@ -345,11 +345,15 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
                 post.own_sales,
             )
         own_reason = "Own history: %g sales from %s impressions%s (weight %.0f%% against the prior)." % (
-            past.count,
+            past.view_count,
             "{:,.0f}".format(past.viewers),
             rescaled,
             100 * post.weight_on_own_data,
         )
+
+    if past is not None and past.warm_count is not None:
+        own_reason += " %g sale%s from %g contacts asked directly update the outreach rate instead." % (
+            past.warm_count, "" if past.warm_count == 1 else "s", past.warm_asked)
 
     raw_steps = [
         ("price", "Price", post.price_factor, price_reason),
@@ -778,7 +782,8 @@ def build_report(
     tier = tier_for_followers(profile.audience.followers)
     budget = profile.constraints.hours_per_week * config.weeks_per_month
     signals = audience_signals(profile, config)
-    prior_only = profile.past_sales is None
+    # Past sales only from contacts asked directly leave the conversion at its prior.
+    prior_only = profile.past_sales is None or profile.past_sales.viewers <= 0
     spread = fit_spread(
         [sim.product.fit_score for sim in sims],
         [sim.fit.raw for sim in sims],

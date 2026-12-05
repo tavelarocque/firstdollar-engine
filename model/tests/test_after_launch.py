@@ -9,6 +9,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from model import ModelConfig, ProfileError, load_profile, parse_profile, priors, run_model
@@ -136,7 +137,7 @@ def test_block_is_json_and_names_its_assumptions():
     report = run_model(load_profile(FLOP), DEMO, seed=42)
     block = report["after_launch"]
     assert json.loads(json.dumps(block)) == block
-    assert block["creator_share"] == 0.45 and block["min_weight"] == 0.25
+    assert block["creator_share"] == pytest.approx(0.92, abs=0.01) and block["min_weight"] == 0.25
     assert len(block["assumptions"]) == 4
     assert "AFTER LAUNCH: PIVOT" in report["summary"]
 
@@ -179,13 +180,20 @@ def smaller_marcus_flop(reach_scale, views_scale=1.0):
 
 
 def test_too_little_evidence_against_the_product_keeps_it():
-    # A fifth of the reach and no sales on the predicted views: the predicted
-    # rate stays inside the 80% interval, so the product is kept although an
-    # alternative ranks higher.
-    block = smaller_marcus_flop(0.2)
+    # 9 sales where about 11 were expected: below prediction, but the
+    # predicted rate stays inside the 80% interval, so the product is kept
+    # although an alternative ranks higher. 8 sales crosses the line.
+    def run(sales):
+        return run_model(marcus_with([{"product": BANKER, "days": 7, "views": 52_378, "sales": sales}]), DEMO, seed=42)[
+            "after_launch"
+        ]
+
+    block = run(9)
     assert block["launched"][0]["p_rate_at_least_predicted"] >= 0.1
     assert block["verdict"] == "keep" and block["pivot_brief"] is None
     assert block["alternatives"][0]["p_first_sale_next_30"] > block["continue"]["p_first_sale_next_30"]
+    below = run(8)
+    assert below["launched"][0]["p_rate_at_least_predicted"] < 0.1 and below["verdict"] == "pivot"
 
 
 def test_price_ceiling_inside_the_range_and_none_when_out_of_reach():
@@ -221,8 +229,9 @@ def test_a_candidate_added_after_launch_is_scored_with_the_revised_creator_rate(
         row, ticket, launched = run(sales, DEMO)
         # Evidence: rho x sales on rho x views x p_launched / p_new.
         p_new = ticket["conversion"]["posterior_mean"]
-        assert row["evidence_sales"] == pytest.approx(0.45 * sales, abs=1e-3)
-        assert row["evidence_views"] == pytest.approx(0.45 * 52_378 * launched["predicted_rate"] / p_new, rel=2e-3)
+        rho = launched["creator_share"]
+        assert row["evidence_sales"] == pytest.approx(rho * sales, abs=1e-3)
+        assert row["evidence_views"] == pytest.approx(rho * 52_378 * launched["predicted_rate"] / p_new, rel=2e-3)
         # Against the same run with no pooling, expected sales move with the launch.
         alone, _, _ = run(sales, unpooled)
         assert alone["evidence_views"] == 0 and alone["evidence_sales"] == 0
@@ -255,7 +264,8 @@ def test_no_warm_sales_from_contacts_messaged_lowers_the_warm_rate():
     k = priors.PRIOR_PSEUDO_SALES
     own = warm["posterior_rate"] / warm["predicted_rate"]
     assert own == pytest.approx(k / (k + warm["expected_sales"]), rel=2e-3)
-    reask_and_pool = (k / (k + 0.45 * warm["expected_sales"])) * priors.AFTER_LAUNCH_REASK_FACTOR
+    rho = none["launched"][0]["creator_share"]
+    reask_and_pool = (k / (k + rho * warm["expected_sales"])) * priors.AFTER_LAUNCH_REASK_FACTOR
     assert meal(none)["warm_factor"] == pytest.approx(reask_and_pool, rel=2e-3)
 
 
@@ -281,3 +291,51 @@ def test_warm_fields_are_validated():
     with pytest.raises(ProfileError) as none:
         parse_profile(raw)
     assert any("need warm_network" in p for p in none.value.problems)
+
+
+def test_creator_share_is_the_prior_variance_split():
+    from model.after_launch import prior_creator_share
+    from model.simulate import simulate_profile
+
+    profile = load_profile(FLOP)
+    sim = next(s for s in simulate_profile(profile, DEMO, 42) if s.product.name == BANKER)
+    c = sim.post_sales_rate / sim.reach
+    expected = sim.creator_sigma ** 2 / (sim.creator_sigma ** 2 + np.var(np.log(c)))
+    assert prior_creator_share(c, sim.creator_sigma) == pytest.approx(expected)
+    block = run_model(profile, DEMO, seed=42)["after_launch"]
+    assert block["creator_share"] == block["launched"][0]["creator_share"] == pytest.approx(expected, abs=1e-4)
+    # About 0.92 for Marcus (sigma_H 1.6 against a product spread of about 0.23 in log variance).
+    assert 0.88 < block["creator_share"] < 0.95
+    assert "share of the variance" in block["assumptions"][0] and "0.45" in block["assumptions"][0]
+    assert priors.REAL_WORLD_CREATOR_SHARE == 0.45
+    # A fixed share still overrides it (for sensitivity checks), and no heterogeneity means no creator share.
+    fixed = run_model(profile, replace(DEMO, after_launch_creator_share=0.45), seed=42)["after_launch"]
+    assert fixed["creator_share"] == 0.45 and "fixed by configuration" in fixed["assumptions"][0]
+    flat = run_model(profile, replace(DEMO, creator_heterogeneity=False), seed=42)["after_launch"]
+    assert flat["creator_share"] == 0.0
+
+
+def test_chance_at_least_predicted_includes_the_creator_multiplier():
+    from model.after_launch import full_posterior
+
+    rng = np.random.default_rng(7)
+    c = rng.beta(5, 5 / 2e-4 - 5, 4000)
+    sigma, predicted = 1.6, float(c.mean())
+    # No data: the prior chance c x H >= its mean, about P(H >= 1) = 1 - Phi(sigma / 2) = 0.21 for sigma 1.6.
+    prior = full_posterior(c, sigma, 1e-6, 0, predicted, 0.8)
+    assert prior["p_at_least_predicted"] == pytest.approx(0.21, abs=0.03)
+    # Against Monte Carlo: draw c and H, then sales, and keep the draws that match the data.
+    n = 3_000_000
+    cc = rng.choice(c, n)
+    h = np.exp(-0.5 * sigma ** 2 + sigma * rng.standard_normal(n))
+    for views, sales in ((52_378, 0), (52_378, 11), (5_000, 1)):
+        keep = rng.poisson(views * cc * h) == sales
+        truth = float(np.mean(cc[keep] * h[keep] >= predicted))
+        got = full_posterior(c, sigma, views, sales, predicted, 0.8)
+        assert got["p_at_least_predicted"] == pytest.approx(truth, abs=0.02)
+        assert got["interval"][0] <= got["mean"] <= got["interval"][1]
+    # The engine reports it: a flop leaves almost no chance, a launch on prediction well under one half,
+    # since most creators convert below the average prediction.
+    good = run_model(load_profile(GOOD), DEMO, seed=42)["after_launch"]["launched"][0]
+    assert 0.2 < good["p_rate_at_least_predicted"] < 0.5
+    assert good["posterior_with_creator"]["interval_level"] == 0.8

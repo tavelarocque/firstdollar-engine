@@ -997,7 +997,7 @@ export type AfterLaunch = {
   reason: string;
   /** What the next idea needs; null unless the verdict is pivot. */
   pivot_brief: PivotBrief | null;
-  /** Share of a launch's evidence attributed to the creator (rho). */
+  /** Share of a launch's evidence attributed to the creator (rho): the creator's share of the variance of the launched product's log rate in this profile's prior (about 0.92 for Marcus). */
   creator_share: number;
   /** Weight on the observed data below which the verdict is too_early. */
   min_weight: number;
@@ -1048,12 +1048,16 @@ export type AfterLaunchLaunched = {
   observed: AfterLaunchObserved;
   /** The conversion per promo impression the ticket used. */
   predicted_rate: number;
-  /** The updated conversion. */
+  /** The updated conversion of the product alone (Beta). */
   posterior: AfterLaunchPosterior;
   /** views / (views + prior size): how much the launch data counts. */
   weight_on_observed: number;
-  /** Chance the true rate is at least the predicted rate. */
+  /** The true rate (conversion times the creator multiplier) given the launch. */
+  posterior_with_creator: AfterLaunchPosterior;
+  /** Chance the true rate (with the creator multiplier) is at least the predicted rate. */
   p_rate_at_least_predicted: number;
+  /** This launch's creator share (rho). */
+  creator_share: number;
   /** Direct outreach during the launch; null without a warm network. */
   warm: AfterLaunchWarm | null;
 };
@@ -1298,7 +1302,15 @@ export type ModelProfile = {
   /** Required: platform aggregates only, no data about individual followers. */
   audience: ModelProfileAudience;
   /** Sales history; null or omitted when the creator has never sold. */
-  past_sales?: { count: number; viewers: number; avg_price?: number | null } | null;
+  past_sales?: {
+    count: number;
+    viewers: number;
+    avg_price?: number | null;
+    /** Sales from contacts asked directly, part of count; with warm_asked. They update the outreach rate. */
+    warm_count?: number | null;
+    /** Contacts asked; with warm_count. */
+    warm_asked?: number | null;
+  } | null;
   /** After a launch: what each launched product did. Adds the after_launch block to the result. */
   launch_results?: ModelProfileLaunchResult[] | null;
   /** Required: at least one product. */

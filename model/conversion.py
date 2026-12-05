@@ -319,7 +319,8 @@ def own_sales_at_price(
     if past_sales is None or past_sales.viewers <= 0:
         return 0.0, 0.0
     viewers = float(past_sales.viewers)
-    sales = float(past_sales.count)
+    # Sales from contacts asked directly update the outreach rate instead (warm.py).
+    sales = past_sales.view_count
     if past_sales.avg_price:
         sales *= float(price_factor(price, config) / price_factor(past_sales.avg_price, config))
     return viewers, min(sales, viewers)

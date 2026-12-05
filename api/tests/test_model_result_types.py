@@ -69,6 +69,7 @@ NESTED = {
     "after_launch.launched[]": "AfterLaunchLaunched",
     "after_launch.launched[].observed": "AfterLaunchObserved",
     "after_launch.launched[].posterior": "AfterLaunchPosterior",
+    "after_launch.launched[].posterior_with_creator": "AfterLaunchPosterior",
     "after_launch.launched[].warm": "AfterLaunchWarm",
     "after_launch.continue": "AfterLaunchOption",
     "after_launch.alternatives[]": "AfterLaunchOption",

@@ -640,10 +640,16 @@ STABILITY_DRAWS: int = 2_000
 # a share of that evidence updates the creator-level conversion of the other
 # candidates (partial pooling). None of these is in the rank stability check.
 
-# SOURCED: share of one product's launch evidence attributed to the creator
-# rather than the product (rho), 0.45, documented range 0.20 to 0.55. With one
-# observation, the weight a flop puts on the creator equals the creator's
-# share of the variance in success, so rho is that share.
+# SOURCED: the real-world split, not used by the verdict. Share of the
+# variance in success due to the creator rather than the work, 0.45,
+# documented range 0.20 to 0.55. With one observation, the weight a flop puts
+# on the creator equals the creator's share of the variance in success.
+# The engine's prior currently has less product-level spread than this, so
+# the verdict uses the prior's own split for coherence: Var(log H) /
+# (Var(log H) + Var(log c)) for the launched product, with H the creator
+# multiplier and c the product's conversion draws (about 0.92 for Marcus).
+# Adding product-level spread to match is a planned change (it would change
+# the main simulation).
 # - Janosov, Battiston and Sinatra, "Success and luck in creative careers"
 #   (https://arxiv.org/abs/1909.07956): per-work luck explains 0.507 to 0.555
 #   of the variance in log success across books, music, film and science, so
@@ -655,8 +661,12 @@ STABILITY_DRAWS: int = 2_000
 #   Project Success": repeat creators succeed more (45.8% vs 28.8%), mostly
 #   through their backer community, and the effect fades after about 1.5
 #   years.
-AFTER_LAUNCH_CREATOR_SHARE: float = 0.45
-AFTER_LAUNCH_CREATOR_SHARE_RANGE: Tuple[float, float] = (0.20, 0.55)
+REAL_WORLD_CREATOR_SHARE: float = 0.45
+REAL_WORLD_CREATOR_SHARE_RANGE: Tuple[float, float] = (0.20, 0.55)
+# SETTING: the creator share the verdict uses. A negative value (the default)
+# means the prior's own split for the profile and product; a value from 0 to 1
+# fixes it (for sensitivity checks).
+AFTER_LAUNCH_CREATOR_SHARE_FROM_PRIOR: float = -1.0
 # SETTING: below this weight on the observed data the verdict is "too_early".
 AFTER_LAUNCH_MIN_WEIGHT: float = 0.25
 # SETTING: the central interval reported for the updated conversion rate.
@@ -1218,7 +1228,7 @@ class ModelConfig:
     surface_draws: int = SURFACE_DRAWS
     surface_span: Tuple[float, float] = SURFACE_SPAN
     surface_price_clamp: Tuple[float, float] = SURFACE_PRICE_CLAMP
-    after_launch_creator_share: float = AFTER_LAUNCH_CREATOR_SHARE
+    after_launch_creator_share: float = AFTER_LAUNCH_CREATOR_SHARE_FROM_PRIOR
     after_launch_min_weight: float = AFTER_LAUNCH_MIN_WEIGHT
     after_launch_interval: float = AFTER_LAUNCH_INTERVAL
     after_launch_posterior_draws: int = AFTER_LAUNCH_POSTERIOR_DRAWS

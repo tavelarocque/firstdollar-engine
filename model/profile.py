@@ -141,11 +141,23 @@ class LaunchResult:
 
 @dataclass(frozen=True)
 class PastSales:
-    """The creator's own sales history: ``count`` sales from ``viewers`` views."""
+    """The creator's own sales history: ``count`` sales from ``viewers`` views.
+
+    ``warm_count`` of those sales came from ``warm_asked`` contacts asked
+    directly (both optional, given together). They update the direct outreach
+    rate and are left out of the per-view evidence.
+    """
 
     count: float
     viewers: float
     avg_price: Optional[float] = None
+    warm_count: Optional[float] = None
+    warm_asked: Optional[float] = None
+
+    @property
+    def view_count(self) -> float:
+        """Sales from views: ``count`` less ``warm_count``."""
+        return float(self.count) - float(self.warm_count or 0.0)
 
 
 VERIFICATION_LEVELS = tuple(priors.VERIFICATION_WEIGHT.keys())
@@ -754,16 +766,35 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
     avg_price = _number(
         data, "avg_price", "past_sales", problems, required=False, minimum=0, exclusive_minimum=True
     )
+    warm_count = _number(data, "warm_count", "past_sales", problems, required=False, minimum=0)
+    warm_asked = _number(data, "warm_asked", "past_sales", problems, required=False, minimum=0)
+    for key, value in (("warm_count", warm_count), ("warm_asked", warm_asked)):
+        if value is not None and value != int(value):
+            problems.append("past_sales.%s must be a whole number, got %g" % (key, value))
+    if (warm_count is None) != (warm_asked is None):
+        problems.append("past_sales.warm_count and past_sales.warm_asked go together: give both or neither")
+    if warm_count is not None and warm_asked is not None and warm_count > warm_asked:
+        problems.append(
+            "past_sales.warm_count (%g) cannot exceed past_sales.warm_asked (%g)" % (warm_count, warm_asked)
+        )
+    if warm_count is not None and count is not None and warm_count > count:
+        problems.append("past_sales.warm_count (%g) cannot exceed past_sales.count (%g)" % (warm_count, count))
     if count is None or viewers is None:
         return None
-    if count > viewers:
-        problems.append(
-            "past_sales.count (%g) cannot exceed past_sales.viewers (%g)" % (count, viewers)
-        )
+    if count - (warm_count or 0.0) > viewers:
+        if warm_count is None:
+            problems.append("past_sales.count (%g) cannot exceed past_sales.viewers (%g)" % (count, viewers))
+        else:
+            problems.append(
+                "past_sales.count less warm_count (%g) cannot exceed past_sales.viewers (%g)"
+                % (count - warm_count, viewers)
+            )
         return None
-    if viewers == 0:
+    if viewers == 0 and warm_count is None:
         return None
-    return PastSales(count=count, viewers=viewers, avg_price=avg_price)
+    if warm_count is not None and (warm_asked is None or warm_count > warm_asked or warm_count > count):
+        return None
+    return PastSales(count=count, viewers=viewers, avg_price=avg_price, warm_count=warm_count, warm_asked=warm_asked)
 
 
 def _parse_launch_results(

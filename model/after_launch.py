@@ -10,9 +10,15 @@ stream family (AFTER_LAUNCH_RUN), so the main run's draws are untouched.
    from them (``sales`` minus ``warm_sales`` when the warm sales are given):
    Beta(alpha + sales, beta + views - sales). Reported: the posterior mean,
    its central interval, the weight on the observed data
-   views / (views + alpha + beta), and P(true rate >= the predicted rate).
-2. Partial pooling: a share rho (AFTER_LAUNCH_CREATOR_SHARE) of that evidence
-   is attributed to the creator and updates every other candidate. For a
+   views / (views + alpha + beta). P(true rate >= the predicted rate) and a
+   second interval come from the full posterior of c x H, the product's
+   conversion c times the creator multiplier H, as the prior has them
+   (``full_posterior``).
+2. Partial pooling: a share rho of that evidence is attributed to the
+   creator and updates every other candidate. rho is the creator's share of
+   the variance of the launched product's log rate in the engine's own prior,
+   Var(log H) / (Var(log H) + Var(log c)), so the verdict agrees with the
+   prior (REAL_WORLD_CREATOR_SHARE is the published split, not used here). For a
    candidate j it counts as rho x sales on rho x views x p_L / p_j views, with
    p the predicted rates, so the evidence keeps its expected count when moved
    to j's rate. The same rho x views narrow the creator-level spread H, as
@@ -54,7 +60,7 @@ import numpy as np
 from .conversion import ConversionPosterior
 from .hours import creation_hours
 from .priors import (
-    AFTER_LAUNCH_CREATOR_SHARE_RANGE,
+    REAL_WORLD_CREATOR_SHARE,
     AFTER_LAUNCH_REASK_FACTOR_RANGE,
     AFTER_LAUNCH_REPEAT_REACH_RANGE,
     DEFAULT_CONFIG,
@@ -90,6 +96,9 @@ class _Launched:
     warm_rate: float  # predicted purchases per contact messaged
     sent: float  # contacts messaged for the launch
     sent_assumed: bool
+    conversion: np.ndarray  # the prior's conversion draws c for this product (creator multiplier excluded)
+    creator_sigma: float  # the prior's spread of log H
+    share: float  # creator share of the evidence (rho)
 
     @property
     def prior_size(self) -> float:
@@ -154,6 +163,59 @@ def price_response_top(config: ModelConfig) -> float:
     return float(np.floor(float(config.overall_avg_per_sale) * low ** (-1.0 / float(config.price_elasticity))))
 
 
+def prior_creator_share(conversion: np.ndarray, creator_sigma: float) -> float:
+    """Var(log H) / (Var(log H) + Var(log c)): the creator's share of the variance of the log rate in the prior.
+
+    H is lognormal with log-sd ``creator_sigma``; c are the product's
+    conversion draws (fit and Beta posterior), independent of H.
+    """
+    var_h = float(creator_sigma) ** 2
+    c = conversion[conversion > 0]
+    var_c = float(np.var(np.log(c))) if c.size > 1 else 0.0
+    return var_h / (var_h + var_c) if var_h + var_c > 0 else 0.0
+
+
+def full_posterior(
+    conversion: np.ndarray, creator_sigma: float, views: float, sales: float, predicted: float, level: float,
+    grid: int = 401, max_draws: int = 4000,
+) -> Dict[str, Any]:
+    """The posterior of the true rate c x H given ``sales`` from ``views``, with the creator multiplier included.
+
+    Prior: the product's conversion draws c times H = exp(sigma z - sigma^2 / 2)
+    with z standard normal, independent. Likelihood: Poisson(views x c x H).
+    Integrated on the draws of c (at most ``max_draws``, evenly spaced) times a
+    grid over log H, so it needs no random draws. Returns the mean, the central
+    interval at ``level`` and P(c x H >= predicted).
+    """
+    c = np.asarray(conversion, dtype=float)
+    c = c[c > 0]
+    if c.size > max_draws:
+        c = np.sort(c)[np.linspace(0, c.size - 1, max_draws).astype(int)]
+    sigma = float(creator_sigma)
+    if sigma > 0:
+        x = np.linspace(-7.0, 7.0, grid)
+        log_h = -0.5 * sigma * sigma + sigma * x
+        log_prior = -0.5 * x * x
+    else:
+        log_h, log_prior = np.zeros(1), np.zeros(1)
+    log_rate = np.log(c)[:, None] + log_h[None, :]
+    lam = views * np.exp(log_rate)
+    log_w = log_prior[None, :] + (sales * np.log(np.maximum(lam, 1e-300)) if sales > 0 else 0.0) - lam
+    w = np.exp(log_w - log_w.max()).ravel()
+    w /= w.sum()
+    rate = np.exp(log_rate).ravel()
+    order = np.argsort(rate)
+    cum = np.cumsum(w[order])
+    tail = (1.0 - level) / 2.0
+    low = float(rate[order][min(np.searchsorted(cum, tail), cum.size - 1)])
+    high = float(rate[order][min(np.searchsorted(cum, 1.0 - tail), cum.size - 1)])
+    return {
+        "mean": float(np.dot(w, rate)),
+        "interval": [low, high],
+        "p_at_least_predicted": float(w[rate >= predicted].sum()),
+    }
+
+
 def _option(
     sim: ProductSimulation,
     config: ModelConfig,
@@ -193,7 +255,7 @@ def after_launch(
     if not profile.launch_results:
         return None
     by_name = {s.product.name: s for s in sims}
-    rho = float(config.after_launch_creator_share)
+    fixed_share = float(config.after_launch_creator_share)
     k = float(config.prior_pseudo_sales)
     reask = float(config.after_launch_reask_factor)
     repeat_reach = float(config.after_launch_repeat_reach)
@@ -206,10 +268,17 @@ def after_launch(
         main = by_name[result.product]
         product = _priced(main.product, result.price)
         price, _ = resolve_price(product, config)
-        # The prior is the ticket's own posterior; at another price, the same build at that price.
-        posterior = main.posterior if product is main.product else simulate_product(
-            profile, product, replace(config, n_draws=64), seed, run=AFTER_LAUNCH_RUN
-        ).posterior
+        # The prior is the ticket's own simulation; at another price, the same build at that price.
+        prior = main if product is main.product else simulate_product(
+            profile, product, config, seed, run=AFTER_LAUNCH_RUN
+        )
+        posterior = prior.posterior
+        conversion = (
+            prior.post_sales_rate / np.maximum(prior.reach, 1e-12)
+            if prior.post_sales_rate is not None
+            else np.full(1, posterior.mean)
+        )
+        share = fixed_share if fixed_share >= 0 else prior_creator_share(conversion, prior.creator_sigma)
         warm_sales_predicted = outreach_expected_sales(profile, config, price, product.type) * main.outreach_scale
         warm_rate = warm_sales_predicted / reachable if reachable > 0 else 0.0
         sent_assumed = result.warm_sent is None
@@ -217,7 +286,7 @@ def after_launch(
         launched.append(
             _Launched(
                 result, product, price, posterior.mean, posterior.alpha, posterior.beta, main.outreach_scale,
-                warm_rate, sent, sent_assumed,
+                warm_rate, sent, sent_assumed, conversion, float(prior.creator_sigma), share,
             )
         )
     launched_names = {item.result.product for item in launched}
@@ -228,7 +297,7 @@ def after_launch(
         profile,
         constraints=replace(profile.constraints, hours_per_week=remaining / float(config.weeks_per_month)),
     )
-    creator_views = rho * sum(item.result.views for item in launched)
+    creator_views = sum(item.share * item.result.views for item in launched)
     # Share of the contacts already messaged for some launch (the same people for every product).
     used = min(1.0, max(item.sent for item in launched) / reachable) if reachable > 0 else 0.0
     warm_observed = [item for item in launched if item.result.warm_sales is not None and item.warm_rate > 0]
@@ -240,8 +309,8 @@ def after_launch(
         for item in launched:
             if item is own or predicted <= 0:
                 continue
-            views += rho * item.result.views * item.predicted / predicted
-            sales += rho * item.social_sales
+            views += item.share * item.result.views * item.predicted / predicted
+            sales += item.share * item.social_sales
         return views, sales
 
     def warm_move(posterior: ConversionPosterior, evidence: Tuple[float, float], own: Optional[_Launched]) -> float:
@@ -249,8 +318,10 @@ def after_launch(
         if warm_observed:
             # Beta(k, k / q - k) on purchases per contact; the pooled evidence
             # moved to this product's rate leaves q out of the ratio.
-            hits = k + sum((1.0 if item is own else rho) * item.result.warm_sales for item in warm_observed)
-            trials = k + sum((1.0 if item is own else rho) * item.sent * item.warm_rate for item in warm_observed)
+            hits = k + sum((1.0 if item is own else item.share) * item.result.warm_sales for item in warm_observed)
+            trials = k + sum(
+                (1.0 if item is own else item.share) * item.sent * item.warm_rate for item in warm_observed
+            )
             return hits / trials
         before = posterior.alpha / (posterior.alpha + posterior.beta)
         after_mean = (posterior.alpha + evidence[1]) / (posterior.alpha + posterior.beta + evidence[0])
@@ -294,6 +365,8 @@ def after_launch(
         alpha, beta = item.alpha0 + item.social_sales, item.beta0 + r.views - item.social_sales
         rates = _beta_draws(alpha, beta, draws, seed, r.product)
         low, high = np.quantile(rates, [tail, 1.0 - tail])
+        level = float(config.after_launch_interval)
+        full = full_posterior(item.conversion, item.creator_sigma, r.views, item.social_sales, item.predicted, level)
         evidence = evidence_for(item.predicted, item)
         main_posterior = by_name[r.product].posterior
         own_move = warm_move(main_posterior, evidence, item)
@@ -324,8 +397,14 @@ def after_launch(
                     "interval": [_sig(float(low)), _sig(float(high))],
                     "interval_level": float(config.after_launch_interval),
                 },
+                "posterior_with_creator": {
+                    "mean": _sig(full["mean"]),
+                    "interval": [_sig(full["interval"][0]), _sig(full["interval"][1])],
+                    "interval_level": level,
+                },
                 "weight_on_observed": round(item.weight, 4),
-                "p_rate_at_least_predicted": round(float(np.mean(rates >= item.predicted)), 4),
+                "p_rate_at_least_predicted": round(full["p_at_least_predicted"], 4),
+                "creator_share": round(item.share, 4),
                 "warm": warm_block,
             }
         )
@@ -416,12 +495,18 @@ def after_launch(
         "switch_to": switch_to,
         "reason": reason,
         "pivot_brief": pivot_brief,
-        "creator_share": rho,
+        "creator_share": round(lead.share, 4),
         "min_weight": float(config.after_launch_min_weight),
         "assumptions": [
-            "A share of %g of each launch's evidence is attributed to the creator and updates the other "
-            "products (partial pooling, SOURCED from creative-career variance studies, range %g to %g); the "
-            "rest stays with the launched product." % (rho, AFTER_LAUNCH_CREATOR_SHARE_RANGE[0], AFTER_LAUNCH_CREATOR_SHARE_RANGE[1]),
+            "A share of %.2f of the launch's evidence is attributed to the creator and updates the other "
+            "products (partial pooling); the rest stays with the launched product. %s The published "
+            "real-world split is about %g; the engine's prior has less product-level spread than that, and "
+            "adding it is a planned change to the main simulation." % (
+                lead.share,
+                "It is fixed by configuration." if fixed_share >= 0 else
+                "It is the creator's share of the variance of the launched product's log rate in this "
+                "profile's prior, so the verdict agrees with the rest of the model.",
+                REAL_WORLD_CREATOR_SHARE),
             "The next 30 days run on the hours left after the launched product's build: %s of %s hours. "
             "Continuing needs no new build hours; another product must fit its build into the hours left."
             % (_hours(remaining), _hours(budget)),
