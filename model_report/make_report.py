@@ -12,6 +12,7 @@ Standard library only. Works on Python 3.8 and later.
 """
 
 import argparse
+import datetime
 import html
 import json
 import math
@@ -25,6 +26,7 @@ DEFAULT_OUT = os.path.join(HERE, "report.html")
 
 FACTOR_KEYS = ("factors", "factor_loadings", "factor_sheet", "person_factors")
 SCORE_KEYS = ("score", "value", "median", "mean", "loading")
+SAMPLE_KEYS = ("samples", "scores", "draws")
 RANGE_KEY_PAIRS = (("low", "high"), ("lo", "hi"), ("p10", "p90"), ("min", "max"))
 RANGE_LIST_KEYS = ("range", "ci", "interval", "error_bar")
 SPREAD_KEYS = ("error", "err", "spread", "std", "sd", "plus_minus")
@@ -92,6 +94,22 @@ def fmt_pct(value):
     return "{:.0f}%".format(100.0 * value)
 
 
+def fmt_prob(value):
+    """A probability as a percentage that never claims certainty.
+
+    The engine rounds to four decimals, so it can print 1.0 for a chance that
+    is only very close to 1. The page shows that as >99%, and the mirror case
+    as <1%.
+    """
+    if not is_number(value):
+        return "n/a"
+    if value >= 0.995:
+        return "&gt;99%"
+    if value < 0.005:
+        return "&lt;1%"
+    return fmt_pct(value)
+
+
 def fmt_axis(value, axis_top):
     """Axis tick label: full dollars on a small axis, compact once it reaches 10,000."""
     if axis_top >= 1e6:
@@ -99,6 +117,17 @@ def fmt_axis(value, axis_top):
     if axis_top >= 1e4:
         return "$" + ("%.1f" % (value / 1e3)).rstrip("0").rstrip(".") + "K" if value else "$0"
     return fmt_money(value)
+
+
+def fmt_rate(value):
+    """A per-viewer conversion rate as sales per 1,000 viewers, three significant figures."""
+    if not is_number(value):
+        return "n/a"
+    per_thousand = value * 1000.0
+    if per_thousand == 0:
+        return "0"
+    digits = 2 - int(math.floor(math.log10(abs(per_thousand))))
+    return "{:,.{d}f}".format(per_thousand, d=max(0, min(digits, 6)))
 
 
 def prettify(key):
@@ -183,6 +212,7 @@ def check_report(report):
         raise InputError("the report JSON has no 'tickets' list")
     if not isinstance(report["tickets"], list):
         raise InputError("'tickets' must be a list")
+    report["tickets"] = [ticket for ticket in report["tickets"] if isinstance(ticket, dict)]
 
 
 # --------------------------------------------------------------------------
@@ -218,38 +248,70 @@ def _clamp01(value):
     return max(0.0, min(1.0, float(value)))
 
 
+def _from_samples(values):
+    """Repeated scores for one factor: (median, lowest, highest), or None."""
+    numbers = sorted(v for v in values if is_number(v)) if isinstance(values, (list, tuple)) else []
+    if not numbers:
+        return None
+    middle = len(numbers) // 2
+    median = numbers[middle] if len(numbers) % 2 else (numbers[middle - 1] + numbers[middle]) / 2.0
+    if len(numbers) == 1:
+        return median, None, None
+    return median, numbers[0], numbers[-1]
+
+
 def _parse_factor(name, raw):
     """One factor in any accepted shape to a plain dict, or None."""
     score = low = high = None
     quotes = []
     insufficient = False
+    basis = ""
     if is_number(raw):
         score = raw
+    elif isinstance(raw, (list, tuple)):
+        sampled = _from_samples(raw)
+        if sampled:
+            score, low, high = sampled
     elif isinstance(raw, dict):
         for key in SCORE_KEYS:
             if is_number(raw.get(key)):
                 score = raw[key]
                 break
+        for key in SAMPLE_KEYS:
+            sampled = _from_samples(raw.get(key))
+            if sampled:
+                if score is None:
+                    score = sampled[0]
+                low, high = sampled[1], sampled[2]
+                break
+        # An explicit range wins over a spread, which wins over the range of the samples.
+        stated = None
         for lo_key, hi_key in RANGE_KEY_PAIRS:
             if is_number(raw.get(lo_key)) and is_number(raw.get(hi_key)):
-                low, high = raw[lo_key], raw[hi_key]
+                stated = (raw[lo_key], raw[hi_key])
                 break
-        if low is None:
+        if stated is None:
             for key in RANGE_LIST_KEYS:
                 pair = raw.get(key)
                 if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(is_number(v) for v in pair):
-                    low, high = pair
+                    stated = (pair[0], pair[1])
                     break
-        if low is None and score is not None:
+        if stated is None and score is not None:
             for key in SPREAD_KEYS:
                 if is_number(raw.get(key)):
-                    low, high = score - abs(raw[key]), score + abs(raw[key])
+                    stated = (score - abs(raw[key]), score + abs(raw[key]))
                     break
+        if stated is not None:
+            low, high = stated
         for key in QUOTE_KEYS:
             quotes = _as_quotes(raw.get(key))
             if quotes:
                 break
         insufficient = bool(raw.get("insufficient_evidence"))
+        for key in ("basis", "rationale", "reason"):
+            if isinstance(raw.get(key), str) and raw[key].strip():
+                basis = raw[key].strip()
+                break
         for key in ("display_name", "title"):
             if isinstance(raw.get(key), str) and raw[key].strip():
                 name = raw[key].strip()
@@ -262,6 +324,7 @@ def _parse_factor(name, raw):
         "high": None,
         "quotes": quotes,
         "insufficient": insufficient,
+        "basis": basis,
     }
     if low is not None and high is not None:
         low, high = sorted((_clamp01(low), _clamp01(high)))
@@ -300,6 +363,92 @@ def find_factors(report, profile):
 
 
 # --------------------------------------------------------------------------
+# Extraction: sales history and calibration
+# --------------------------------------------------------------------------
+
+PRIOR_ONLY_TEXT = "Conversion is prior-only until your first launch."
+CALIBRATION_SOURCE = "Stan State of the Creator Economy 2026"
+
+
+def is_prior_only(report, profile):
+    """True when the estimate uses no sales history, None when the input does not say.
+
+    The engine's own weight on the creator's data is the first choice, because
+    it is what the simulation actually used. The profile is the fallback.
+    """
+    basis = report.get("conversion_basis")
+    if isinstance(basis, str):
+        return basis == "prior_only"
+    tickets = [t for t in report.get("tickets") or [] if isinstance(t, dict)]
+    feasible = [t for t in tickets if t.get("feasible", True)] or tickets
+    weights = [dig(t, "conversion", "weight_on_own_data") for t in feasible]
+    weights = [w for w in weights if is_number(w)]
+    if weights:
+        return all(w == 0 for w in weights)
+    if isinstance(profile, dict):
+        sales = profile.get("past_sales")
+        if not isinstance(sales, dict):
+            return True
+        count, viewers = sales.get("count"), sales.get("viewers")
+        return not (is_number(count) and is_number(viewers) and viewers > 0)
+    return None
+
+
+def calibration_summary(report):
+    """Worst tier error and the tolerance from the engine's calibration block, or None."""
+    cal = report.get("calibration")
+    if not isinstance(cal, dict):
+        return None
+    tiers = [t for t in cal.get("tiers") or [] if isinstance(t, dict) and is_number(t.get("ratio"))]
+    if not tiers:
+        return None
+    worst = max(tiers, key=lambda t: abs(t["ratio"] - 1.0))
+    worst_error = abs(worst["ratio"] - 1.0)
+    tolerance = cal.get("tolerance") if is_number(cal.get("tolerance")) else None
+    within = cal.get("all_within_tolerance")
+    if not isinstance(within, bool):
+        within = tolerance is None or worst_error <= tolerance
+    return {
+        "worst_error": worst_error,
+        "worst_label": worst.get("label") or worst.get("tier") or "one tier",
+        "tolerance": tolerance,
+        "within": within,
+        "n_tiers": len(tiers),
+        "creators_per_tier": cal.get("creators_per_tier"),
+        "note": cal.get("note") if isinstance(cal.get("note"), str) else None,
+    }
+
+
+def render_flags(report, profile):
+    """The note and badge row under the header stats."""
+    flags = []
+    if is_prior_only(report, profile):
+        flags.append(
+            '<div class="flag flag-prior"><span class="tag tag-amber">prior only</span>'
+            '<span class="flag-text">%s</span></div>' % esc(PRIOR_ONLY_TEXT)
+        )
+    cal = calibration_summary(report)
+    if cal:
+        details = ["%d follower tiers" % cal["n_tiers"]]
+        if cal["tolerance"] is not None:
+            details.append("tolerance %s" % fmt_pct(cal["tolerance"]))
+        details.append("checks the wiring only")
+        if cal["within"]:
+            tone, tag = "ok", "calibrated"
+            text = "Calibrated to %s: within %.1f%%" % (CALIBRATION_SOURCE, 100.0 * cal["worst_error"])
+        else:
+            tone, tag = "bad", "calibration off"
+            text = "Not calibrated to %s: the %s tier is %.1f%% off" % (
+                CALIBRATION_SOURCE, cal["worst_label"], 100.0 * cal["worst_error"])
+        flags.append(
+            '<div class="flag flag-cal %s" title="%s"><span class="tag tag-%s">%s</span>'
+            '<span class="flag-text">%s</span><span class="flag-detail">%s</span></div>' % (
+                tone, esc(cal["note"] or ""), tone, tag, esc(text), esc(", ".join(details)))
+        )
+    return '<div class="flags">%s</div>' % "".join(flags) if flags else ""
+
+
+# --------------------------------------------------------------------------
 # Rendering: header
 # --------------------------------------------------------------------------
 
@@ -311,38 +460,86 @@ def render_tile(label, value, extra_class="", note=None):
     ) % (extra_class, esc(label), value, note_html)
 
 
+def is_fictional(report, profile):
+    """True when the input marks the creator as a fictional demo persona."""
+    for source in (report, profile):
+        if isinstance(source, dict):
+            if source.get("fictional") is True or dig(source, "creator", "fictional") is True:
+                return True
+    return False
+
+
+def persona_note(report, profile):
+    """The profile's one-line `note` (the engine's label for an invented persona), or None."""
+    for source in (report, profile):
+        if isinstance(source, dict) and isinstance(source.get("note"), str) and source["note"].strip():
+            return source["note"].strip()
+    return None
+
+
+def budget_text(constraints):
+    """'4 hrs/week, no calls' from the constraints block, or None."""
+    bits = []
+    hours = constraints.get("hours_per_week")
+    if is_number(hours):
+        bits.append("%g %s/week" % (hours, "hr" if hours == 1 else "hrs"))
+    calls = constraints.get("calls")
+    if isinstance(calls, bool):
+        bits.append("calls OK" if calls else "no calls")
+    return ", ".join(bits) or None
+
+
 def render_factor(factor):
     score = factor["score"]
-    value = "%.2f" % score
-    whisker = ""
+    whisker = range_text = ""
+    title = "%.2f" % score
     if factor["low"] is not None:
         left = 100.0 * factor["low"]
         width = max(0.0, 100.0 * (factor["high"] - factor["low"]))
         whisker = '<span class="whisker" style="left:%.2f%%;width:%.2f%%"></span>' % (left, width)
-        value_title = "%.2f, range %.2f to %.2f" % (score, factor["low"], factor["high"])
+        title = "%.2f, range %.2f to %.2f" % (score, factor["low"], factor["high"])
         range_text = '<span class="f-range">%.2f to %.2f</span>' % (factor["low"], factor["high"])
-    else:
-        value_title = "%.2f" % score
-        range_text = ""
     flag = '<span class="f-flag">thin evidence</span>' if factor["insufficient"] else ""
-    row = (
-        '<span class="f-name">%s%s</span>'
-        '<span class="f-track" title="%s"><span class="f-fill" style="width:%.2f%%"></span>%s</span>'
-        '<span class="f-val"><b>%s</b>%s</span>'
-    ) % (esc(factor["name"]), flag, esc(value_title), 100.0 * score, whisker, value, range_text)
+    quote = ""
     if factor["quotes"]:
-        quotes = "".join("<li>%s</li>" % esc(q) for q in factor["quotes"])
-        return (
-            '<details class="factor has-quotes"><summary class="f-row">%s</summary>'
-            '<ul class="f-quotes">%s</ul></details>'
-        ) % (row, quotes)
-    return '<div class="factor"><div class="f-row">%s</div></div>' % row
+        extra = len(factor["quotes"]) - 1
+        more = '<span class="f-more">+%d more</span>' % extra if extra else ""
+        quote = '<div class="f-quote" title="%s"><q>%s</q>%s</div>' % (
+            esc(" / ".join(factor["quotes"])), esc(factor["quotes"][0]), more)
+    basis = ' title="%s"' % esc(factor["basis"]) if factor.get("basis") else ""
+    return (
+        '<div class="factor"><div class="f-row">'
+        '<span class="f-name"%s>%s%s</span>'
+        '<span class="f-track" title="%s"><span class="f-fill" style="width:%.2f%%"></span>%s</span>'
+        '<span class="f-val"><b>%.2f</b>%s</span>'
+        '</div>%s</div>'
+    ) % (basis, esc(factor["name"]), flag, esc(title), 100.0 * score, whisker, score, range_text, quote)
 
 
-def render_header(report, profile, factors, niche):
-    creator = report.get("creator") or dig(profile or {}, "creator") or {}
-    audience = report.get("audience") or {}
-    constraints = report.get("constraints") or {}
+def render_factors(factors):
+    """The factor sheet block, or nothing when the input has no factors."""
+    if not factors:
+        return ""
+    hint_bits = ["each factor is scored 0 to 1"]
+    if any(f["low"] is not None for f in factors):
+        hint_bits.append("the white line under a bar is its error bar")
+    if any(f["quotes"] for f in factors):
+        hint_bits.append("the quote is the evidence behind the score")
+    return (
+        '<section class="block factors-block">'
+        '<div class="strip"><span>Factor sheet</span><span>%s</span></div>'
+        '<div class="factors">%s</div></section>'
+    ) % (esc(", ".join(hint_bits)), "".join(render_factor(f) for f in factors))
+
+
+def render_header(report, profile, niche):
+    profile = profile if isinstance(profile, dict) else {}
+    creator = dict(dig(profile, "creator") or {})
+    creator.update(report.get("creator") or {})
+    audience = dict(dig(profile, "audience") or {})
+    audience.update(report.get("audience") or {})
+    constraints = dict(dig(profile, "constraints") or {})
+    constraints.update(report.get("constraints") or {})
     handle = creator.get("handle") or creator.get("name") or "Creator"
     name = creator.get("name") if creator.get("handle") else None
 
@@ -356,8 +553,20 @@ def render_header(report, profile, factors, niche):
     if is_number(report.get("horizon_days")):
         meta_bits.append("%s DAYS" % fmt_int(report["horizon_days"]))
 
+    name_bits = []
+    if name:
+        name_bits.append(esc(name))
+    if is_fictional(report, profile):
+        note = persona_note(report, profile)
+        name_bits.append('<span class="tag tag-quiet"%s>Fictional demo persona</span>' % (
+            ' title="%s"' % esc(note) if note else ""))
+    name_html = '<div class="realname">%s</div>' % "".join(name_bits) if name_bits else ""
+    about = [esc(creator[key].strip()) for key in ("occupation", "location")
+             if isinstance(creator.get(key), str) and creator[key].strip()]
+    if about:
+        name_html += '<div class="about">%s</div>' % " &middot; ".join(about)
+
     platform = audience.get("platform")
-    stats = []
     tiles = [render_tile(
         "Followers",
         esc(fmt_count(audience.get("followers"))),
@@ -368,6 +577,15 @@ def render_header(report, profile, factors, niche):
         tiles.append(render_tile("Niche", esc(niche), "tile-text tile-wide"))
     else:
         tiles.append(render_tile("Niche", "not in the input", "tile-text tile-missing"))
+    budget = budget_text(constraints)
+    budget_html = ""
+    if budget:
+        budget_html = (
+            '<div class="budget"><span class="tile-label">Budget</span>'
+            '<span class="budget-value">%s</span></div>'
+        ) % esc(budget)
+
+    stats = []
     if is_number(audience.get("avg_views_per_post")):
         stats.append(render_tile("Avg views per post", esc(fmt_count(audience["avg_views_per_post"]))))
     if audience.get("tier_label"):
@@ -375,44 +593,462 @@ def render_header(report, profile, factors, niche):
         if is_number(audience.get("stan_tier_mean_monthly_revenue")):
             note = "tier mean %s a month" % fmt_money(audience["stan_tier_mean_monthly_revenue"])
         stats.append(render_tile("Follower tier", esc(audience["tier_label"]), note=note))
-    if is_number(constraints.get("hours_per_week")):
-        calls = constraints.get("calls")
-        note = None if calls is None else ("calls: yes" if calls else "calls: no")
-        stats.append(render_tile("Hours per week", esc("%g" % constraints["hours_per_week"]), note=note))
     if is_number(constraints.get("income_target")):
         stats.append(render_tile("Month 1 target", esc(fmt_money(constraints["income_target"]))))
     if is_number(report.get("hours_budget_30_days")):
         stats.append(render_tile("Time budget", esc("%g h" % report["hours_budget_30_days"]), note="over 30 days"))
 
-    factors_html = ""
-    if factors:
-        has_quotes = any(f["quotes"] for f in factors)
-        has_ranges = any(f["low"] is not None for f in factors)
-        hint_bits = ["each factor is scored 0 to 1"]
-        if has_ranges:
-            hint_bits.append("the white line under a bar is its error bar")
-        if has_quotes:
-            hint_bits.append("click a factor for its quotes")
-        factors_html = (
-            '<div class="factors-block"><div class="sub-label">Factor sheet'
-            '<span class="sub-hint">%s</span></div><div class="factors">%s</div></div>'
-        ) % (esc(", ".join(hint_bits)), "".join(render_factor(f) for f in factors))
-
     return (
         '<header class="tear">'
         '<div class="strip"><span>Tear sheet</span><span>%s</span></div>'
         '<div class="tear-main">'
-        '<div class="ident"><div class="handle">%s</div>%s</div>'
-        '<div class="tiles">%s</div>'
+        '<div class="ident"><div class="handle">%s</div>%s%s</div>'
+        '%s'
         '</div>%s%s</header>'
     ) % (
         " &middot; ".join(meta_bits),
         esc(handle),
-        '<div class="realname">%s</div>' % esc(name) if name else "",
+        name_html,
+        budget_html,
         "".join(tiles),
-        '<div class="stats">%s</div>' % "".join(stats) if stats else "",
-        factors_html,
+        '<div class="stats secondary">%s</div>' % "".join(stats) if stats else "",
+        render_flags(report, profile),
     )
+
+
+# --------------------------------------------------------------------------
+# Rendering: audience panel ("the asset")
+# --------------------------------------------------------------------------
+
+LABEL_KEYS = ("label", "name", "country", "code", "band", "gender", "language", "key")
+SHARE_KEYS = ("share", "value", "pct", "percent", "percentage", "fraction")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+SPONSORED_NOTE = "excluded from reach fit"
+
+PS_W, PS_H = 760.0, 300.0
+PS_LEFT, PS_RIGHT, PS_TOP, PS_BOTTOM = 80.0, 132.0, 18.0, 42.0
+
+
+def parse_shares(raw):
+    """[(label, share 0 to 1)] from a list of {label, share} items or a {label: share} map.
+
+    Shares may be fractions or percentages; if any value is above 1 the whole
+    block is read as percentages.
+    """
+    pairs = []
+    if isinstance(raw, dict):
+        for label, value in raw.items():
+            if isinstance(value, dict):
+                value = next((value[k] for k in SHARE_KEYS if is_number(value.get(k))), None)
+            if is_number(value):
+                pairs.append((str(label), float(value)))
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                label = next((item[k] for k in LABEL_KEYS if isinstance(item.get(k), str) and item[k].strip()), None)
+                value = next((item[k] for k in SHARE_KEYS if is_number(item.get(k))), None)
+                if label is not None and value is not None:
+                    pairs.append((label.strip(), float(value)))
+            elif isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str) and is_number(item[1]):
+                pairs.append((item[0], float(item[1])))
+    pairs = [(label, value) for label, value in pairs if value > 0]
+    if any(value > 1.0 for _label, value in pairs):
+        pairs = [(label, value / 100.0) for label, value in pairs]
+    out = []
+    for label, value in pairs:
+        text = label.replace("_", " ")
+        if text.islower():
+            text = text[:1].upper() + text[1:]
+        out.append((text, min(value, 1.0)))
+    return out
+
+
+def parse_date(value):
+    try:
+        return datetime.date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_posts(audience):
+    """Posts with a numeric view count, oldest first when every post is dated."""
+    raw_posts = audience.get("posts")
+    if not isinstance(raw_posts, list):
+        return []
+    posts = []
+    for raw in raw_posts:
+        if not isinstance(raw, dict) or not is_number(raw.get("views")):
+            continue
+        post = {
+            "date": parse_date(raw.get("date")),
+            "date_text": str(raw["date"]) if raw.get("date") else "",
+            "label": raw["label"].strip() if isinstance(raw.get("label"), str) else "",
+            "views": float(raw["views"]),
+            "sponsored": raw.get("sponsored") is True,
+        }
+        for key in ("likes", "comments", "reposts", "shares"):
+            post[key] = float(raw[key]) if is_number(raw.get(key)) else None
+        posts.append(post)
+    if posts and all(post["date"] for post in posts):
+        posts.sort(key=lambda post: post["date"])
+    return posts
+
+
+def median(values):
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def fmt_compact(value):
+    """1,240 as 1.2K, 15,300 as 15.3K, 2,400,000 as 2.4M."""
+    if not is_number(value):
+        return "n/a"
+    size = abs(value)
+    if size >= 1e6:
+        return ("%.1f" % (value / 1e6)).rstrip("0").rstrip(".") + "M"
+    if size >= 1e5:
+        return "%.0fK" % (value / 1e3)
+    if size >= 1e3:
+        return ("%.1f" % (value / 1e3)).rstrip("0").rstrip(".") + "K"
+    return "%.0f" % value
+
+
+def fmt_small_pct(value):
+    """A rate that is usually well under 10%, with enough digits to read."""
+    if not is_number(value):
+        return "n/a"
+    pct = 100.0 * value
+    if pct >= 10:
+        return "%.0f%%" % pct
+    if pct >= 1:
+        return "%.1f%%" % pct
+    return "%.2f%%" % pct
+
+
+def fmt_day(date):
+    return "%s %d" % (MONTHS[date.month - 1], date.day)
+
+
+def _floor_125(value):
+    power = 10.0 ** math.floor(math.log10(value))
+    for mult in (5.0, 2.0, 1.0):
+        if mult * power <= value * (1 + 1e-9):
+            return mult * power
+    return power
+
+
+def _ceil_125(value):
+    power = 10.0 ** math.floor(math.log10(value))
+    for mult in (1.0, 2.0, 5.0, 10.0):
+        if mult * power >= value * (1 - 1e-9):
+            return mult * power
+    return 10.0 * power
+
+
+def log_ticks(lo, hi):
+    """Round tick values (1, 2, 5 times a power of ten) between lo and hi."""
+    ticks = []
+    exponent = int(math.floor(math.log10(lo)))
+    while 10.0 ** exponent <= hi * 1.0001:
+        for mult in (1, 2, 5):
+            value = mult * 10.0 ** exponent
+            if lo * 0.9999 <= value <= hi * 1.0001:
+                ticks.append((mult, value))
+        exponent += 1
+    for keep in ((1, 2, 5), (1, 5), (1,)):
+        chosen = [value for mult, value in ticks if mult in keep]
+        if len(chosen) <= 6:
+            return chosen
+    return chosen
+
+
+def mark_excluded(posts, signals):
+    """Set post["excluded"] to the reason a post is left out of the reach fit, or None.
+
+    The engine lists the posts it left out (signals.reach.posts_excluded); that
+    list is used when present. Otherwise a sponsored post counts as left out.
+    """
+    listed = dig(signals, "reach", "posts_excluded")
+    reasons = None
+    if isinstance(listed, list):
+        reasons = {}
+        for item in listed:
+            if isinstance(item, dict):
+                key = (item.get("label") or "", str(item.get("date") or "")[:10], item.get("views"))
+                reasons[key] = str(item.get("reason") or "excluded")
+    for post in posts:
+        if reasons is not None:
+            post["excluded"] = reasons.get((post["label"], post["date_text"][:10], post["views"]))
+        else:
+            post["excluded"] = "sponsored" if post["sponsored"] else None
+    return posts
+
+
+def post_readout(post):
+    bits = []
+    if post["date"]:
+        bits.append(fmt_day(post["date"]))
+    elif post["date_text"]:
+        bits.append(post["date_text"])
+    if post["label"]:
+        bits.append(post["label"])
+    bits.append("%s views" % fmt_int(post["views"]))
+    if post.get("excluded"):
+        bits.append("%s, %s" % (post["excluded"], SPONSORED_NOTE))
+    elif post["sponsored"]:
+        bits.append("sponsored")
+    return " · ".join(bits)
+
+
+def source_note(sources, *paths):
+    """The stated source for the first of these field paths, as a small note, or ''.
+
+    A path with no entry of its own falls back to its parent, so
+    "audience.posts" uses sources["audience"] when only that is given. The
+    value "missing" marks data the creator does not have and is not shown.
+    """
+    if not isinstance(sources, dict):
+        return ""
+    for path in paths:
+        parts = path.split(".")
+        for cut in range(len(parts), 0, -1):
+            value = sources.get(".".join(parts[:cut]))
+            if isinstance(value, str) and value.strip():
+                if value.strip().lower() == "missing":
+                    break
+                return '<div class="card-note">source: %s</div>' % esc(value.strip())
+    return ""
+
+
+def render_post_strip(posts, signals=None, sources=None):
+    """Card with one dot per post on a log scale of views. Returns '' if nothing can be drawn."""
+    plotted = [post for post in posts if post["views"] > 0]
+    if not plotted:
+        return ""
+    organic = [post for post in plotted if not post.get("excluded")]
+    left_out = [post for post in plotted if post.get("excluded")]
+    mid = dig(signals, "reach", "post_fit", "median")
+    if not (is_number(mid) and mid > 0):
+        mid = median([post["views"] for post in organic])
+
+    views = [post["views"] for post in plotted]
+    lo, hi = _floor_125(min(views) * 0.9), _ceil_125(max(views) * 1.1)
+    if hi <= lo:
+        lo, hi = _floor_125(lo / 2.0), _ceil_125(hi * 2.0)
+    plot_w = PS_W - PS_LEFT - PS_RIGHT
+    plot_h = PS_H - PS_TOP - PS_BOTTOM
+    base_y = PS_H - PS_BOTTOM
+    log_lo, log_hi = math.log10(lo), math.log10(hi)
+
+    def sy(value):
+        return base_y - (math.log10(value) - log_lo) / (log_hi - log_lo) * plot_h
+
+    dated = all(post["date"] for post in plotted)
+    span = (plotted[-1]["date"] - plotted[0]["date"]).days if dated else 0
+    pad = 14.0
+
+    def sx(index):
+        if dated and span > 0:
+            done = (plotted[index]["date"] - plotted[0]["date"]).days / float(span)
+            return PS_LEFT + pad + done * (plot_w - 2 * pad)
+        return PS_LEFT + (index + 0.5) / len(plotted) * plot_w
+
+    parts = []
+    for value in log_ticks(lo, hi):
+        y = sy(value)
+        parts.append('<line class="grid" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (PS_LEFT, y, PS_W - PS_RIGHT, y))
+        parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="end">%s</text>' % (PS_LEFT - 12, y + 6, fmt_compact(value)))
+    parts.append('<line class="axis" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (PS_LEFT, base_y, PS_W - PS_RIGHT, base_y))
+    if dated and span > 0:
+        left_label, right_label = fmt_day(plotted[0]["date"]), fmt_day(plotted[-1]["date"])
+    else:
+        left_label, right_label = "first listed", "last listed"
+    if len(plotted) > 1:
+        parts.append('<text class="tick" x="%.1f" y="%.1f">%s</text>' % (PS_LEFT, PS_H - 10, esc(left_label)))
+        parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="end">%s</text>' % (PS_W - PS_RIGHT, PS_H - 10, esc(right_label)))
+    if mid is not None:
+        y = sy(mid)
+        parts.append('<line class="med" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f"/>' % (PS_LEFT, y, PS_W - PS_RIGHT + 8, y))
+        parts.append('<text class="med-cap" x="%.1f" y="%.1f">MEDIAN</text>' % (PS_W - PS_RIGHT + 16, y - 6))
+        parts.append('<text class="med-val" x="%.1f" y="%.1f">%s</text>' % (PS_W - PS_RIGHT + 16, y + 20, fmt_compact(mid)))
+    readouts = []
+    hits = []
+    for index, post in enumerate(plotted):
+        x, y = sx(index), sy(post["views"])
+        text = post_readout(post)
+        readouts.append(text)
+        kind = "spon" if post.get("excluded") else "org"
+        parts.append('<circle class="pd %s" cx="%.1f" cy="%.1f" r="7"><title>%s</title></circle>' % (kind, x, y, esc(text)))
+        hits.append('<circle class="phit" cx="%.1f" cy="%.1f" r="16"/>' % (x, y))
+    parts.extend(hits)
+
+    reasons = []
+    for post in left_out:
+        if post["excluded"] not in reasons:
+            reasons.append(post["excluded"])
+    summary = "%d post%s" % (len(plotted), "" if len(plotted) == 1 else "s")
+    if left_out:
+        summary += ", %d %s (%s)" % (len(left_out), " or ".join(reasons), SPONSORED_NOTE)
+    if mid is not None:
+        summary += ", median %s views" % fmt_int(mid)
+    legend = []
+    if organic:
+        legend.append('<span><i class="k-org"></i>organic post</span>')
+    if left_out:
+        legend.append('<span><i class="k-spon"></i>%s: %s</span>' % (esc(" or ".join(reasons)), esc(SPONSORED_NOTE)))
+    if mid is not None:
+        legend.append('<span><i class="k-med"></i>median of the posts in the fit</span>')
+    engine_note = dig(signals, "reach", "note")
+    say = '<div class="card-say">%s</div>' % esc(engine_note) if isinstance(engine_note, str) and engine_note else ""
+    return (
+        '<div class="card posts-card"><div class="card-title">Views per post<span>log scale, one dot per post</span></div>'
+        '<svg class="post-svg" viewBox="0 0 %d %d" role="img" tabindex="0" aria-label="%s" data-posts="%s">%s</svg>'
+        '<div class="post-legend">%s</div>'
+        '<div class="post-read" data-role="post-read">%s</div>%s%s</div>'
+    ) % (
+        PS_W, PS_H, esc("Views per post on a log scale: " + summary),
+        esc(json.dumps(readouts, separators=(",", ":"))), "".join(parts),
+        "".join(legend), esc(summary), say, source_note(sources, "audience.posts", "audience"),
+    )
+
+
+def render_demographics(audience, top_countries=5):
+    """Thin bars for gender, age and top countries; only the groups the input carries."""
+    groups = []
+    gender = parse_shares(audience.get("gender"))
+    if gender:
+        groups.append(("Gender", gender))
+    age = parse_shares(audience.get("age_bands") or audience.get("age"))
+    if age:
+        groups.append(("Age", age))
+    countries = parse_shares(audience.get("countries"))
+    title = "Top countries"
+    if not countries:
+        countries, title = parse_shares(audience.get("locations")), "Top locations"
+    if countries:
+        groups.append((title, sorted(countries, key=lambda pair: -pair[1])[:top_countries]))
+    if not groups:
+        return ""
+    top = max(share for _title, pairs in groups for _label, share in pairs)
+    blocks = []
+    for group_title, pairs in groups:
+        rows = "".join(
+            '<div class="drow"><span class="d-label">%s</span>'
+            '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
+            '<span class="d-val">%s</span></div>' % (esc(label), 100.0 * share / top, fmt_pct(share))
+            for label, share in pairs
+        )
+        blocks.append('<div class="dgroup"><div class="dg-title">%s</div>%s</div>' % (esc(group_title), rows))
+    return '<div class="card demo-card"><div class="card-title">Who follows</div>%s</div>' % "".join(blocks)
+
+
+def growth_rows(audience, signals=None):
+    """Retention per growth window: (days, net, gross, net over gross).
+
+    The engine's own windows (signals.momentum.windows) are used when present,
+    otherwise audience.growth from the profile.
+    """
+    rows = []
+    growth = dig(signals, "momentum", "windows")
+    if not isinstance(growth, list) or not growth:
+        growth = audience.get("growth")
+    for window in growth if isinstance(growth, list) else []:
+        if not isinstance(window, dict):
+            continue
+        days, net, gross = window.get("days"), window.get("net_followers"), window.get("gross_follows")
+        if is_number(days) and is_number(net) and is_number(gross) and gross > 0:
+            kept = window.get("retention")
+            rows.append((days, net, gross, kept if is_number(kept) else net / float(gross)))
+    return sorted(rows, key=lambda row: row[0])
+
+
+def engagement_rates(posts, signals=None):
+    """(share rate, comment rate, note). Each rate is per view over organic posts, None if unknown.
+
+    The engine's figures (signals.intent) are used when present; they weight
+    recent posts more. Otherwise the rates are pooled here: total shares or
+    comments over total views of the organic posts.
+    """
+    intent = dig(signals, "intent")
+    if isinstance(intent, dict) and (is_number(intent.get("share_rate")) or is_number(intent.get("comment_rate"))):
+        bits = []
+        if is_number(intent.get("posts_used")):
+            bits.append("%d organic posts" % intent["posts_used"])
+        if is_number(intent.get("half_life_days")):
+            bits.append("recent posts weigh more (half-life %g days)" % intent["half_life_days"])
+        share = intent.get("share_rate") if is_number(intent.get("share_rate")) else None
+        comment = intent.get("comment_rate") if is_number(intent.get("comment_rate")) else None
+        return share, comment, ", ".join(bits)
+    out = []
+    counted = 0
+    for key in ("shares", "comments"):
+        usable = [post for post in posts if not post["sponsored"] and post["views"] > 0 and post[key] is not None]
+        total_views = sum(post["views"] for post in usable)
+        out.append(sum(post[key] for post in usable) / total_views if total_views > 0 else None)
+        counted = max(counted, len(usable))
+    return out[0], out[1], "pooled over %d organic post%s" % (counted, "" if counted == 1 else "s")
+
+
+def render_growth(audience, posts, signals=None, sources=None):
+    rows = growth_rows(audience, signals)
+    share_rate, comment_rate, rate_note = engagement_rates(posts, signals)
+    parts = []
+    for days, net, gross, kept in rows:
+        if net >= 0:
+            text = 'kept <b>%s</b> of new followers' % fmt_pct(kept)
+        else:
+            text = '<b class="bad">net loss</b> despite new follows'
+        parts.append(
+            '<div class="ret-row"><span class="ret-win">%gd</span><span class="ret-text">%s</span>'
+            '<span class="ret-sub">%s%s net of %s new follows</span></div>' % (
+                days, text, "+" if net >= 0 else "-", fmt_int(abs(net)), fmt_int(gross))
+        )
+    tiles = []
+    if share_rate is not None:
+        tiles.append(render_tile("Share rate", fmt_small_pct(share_rate), note="shares per view"))
+    if comment_rate is not None:
+        tiles.append(render_tile("Comment rate", fmt_small_pct(comment_rate), note="comments per view"))
+    if not parts and not tiles:
+        return ""
+    if parts and tiles:
+        title = "Retention and engagement"
+    else:
+        title = "Retention" if parts else "Engagement"
+    note = '<div class="card-note">rates: %s</div>' % esc(rate_note) if tiles and rate_note else ""
+    return '<div class="card growth-card"><div class="card-title">%s</div>%s%s%s%s</div>' % (
+        title,
+        '<div class="ret">%s</div>' % "".join(parts) if parts else "",
+        '<div class="mini-stats">%s</div>' % "".join(tiles) if tiles else "",
+        note,
+        source_note(sources, "audience.growth") if parts else "",
+    )
+
+
+def render_asset(report, profile, present=False):
+    """The audience panel. Every card is optional; with no data the whole section is left out."""
+    audience = dict(report.get("audience") or {})
+    if isinstance(profile, dict) and isinstance(profile.get("audience"), dict):
+        audience.update(profile["audience"])
+    signals = report.get("signals") if isinstance(report.get("signals"), dict) else None
+    sources = report.get("sources") if isinstance(report.get("sources"), dict) else dig(profile, "sources")
+    posts = mark_excluded(parse_posts(audience), signals)
+    cards = [
+        (render_post_strip(posts, signals, sources), "minmax(0,1.55fr)"),
+        (render_demographics(audience, 3 if present else 5), "minmax(0,1fr)"),
+        (render_growth(audience, posts, signals, sources), "minmax(0,1fr)"),
+    ]
+    cards = [(card, width) for card, width in cards if card]
+    if not cards:
+        return ""
+    return (
+        '<section class="block asset">'
+        '<div class="strip"><span>The asset: audience</span>'
+        '<span>the creator\'s own analytics, platform aggregates only</span></div>'
+        '<div class="asset-grid" style="grid-template-columns:%s">%s</div></section>'
+    ) % (" ".join(width for _card, width in cards), "".join(card for card, _width in cards))
 
 
 # --------------------------------------------------------------------------
@@ -427,99 +1063,531 @@ RANK_LABELS = {
 }
 
 
+def fmt_per_hour(value):
+    """Dollars per creator-hour: cents below $100, whole dollars above."""
+    if not is_number(value):
+        return "n/a"
+    return "$%.2f" % value if abs(value) < 100 else fmt_money(value)
+
+
+P_CERTAIN = 0.95   # at or above this, a chance of a first sale no longer separates products
+SANITY_KEYS = ("sanity", "sanity_band", "plausibility")
+SANITY_VALUE_KEYS = ("purchases_per_1000", "purchases_per_1000_impressions", "per_1000", "implied", "value")
+SANITY_LOW_KEYS = ("cold_traffic", "cold", "low", "lower", "floor")
+SANITY_HIGH_KEYS = ("warm_email", "warm_list", "warm", "high", "upper", "ceiling")
+SANITY_DEFAULT_BOUNDS = (0.01, 186.0)   # cold traffic, warm email list: purchases per 1,000 impressions
+
+
+def split_tickets(tickets):
+    """Feasible tickets in the engine's order, then the ones the constraints rule out."""
+    feasible = [t for t in tickets if t.get("feasible", True)]
+    ruled_out = [t for t in tickets if not t.get("feasible", True)]
+    return feasible, ruled_out
+
+
+def group_tickets(tickets):
+    """(in budget, over the time budget, ruled out), each in the engine's order."""
+    feasible, ruled_out = split_tickets(tickets)
+    in_budget = [t for t in feasible if t.get("within_time_budget") is not False]
+    over = [t for t in feasible if t.get("within_time_budget") is False]
+    return in_budget, over, ruled_out
+
+
+def p_sale_saturated(in_budget):
+    """True when every in-budget ticket is near certain to sell once, so P(sale) cannot rank them."""
+    values = [t.get("p_at_least_one_sale") for t in in_budget]
+    values = [v for v in values if is_number(v)]
+    return bool(values) and all(v >= P_CERTAIN for v in values)
+
+
+def _first_number(obj, keys):
+    for key in keys:
+        if is_number(obj.get(key)):
+            return float(obj[key])
+    return None
+
+
+def sanity_of(ticket, report):
+    """(value, low, high) in purchases per 1,000 promotion impressions, or None."""
+    raw = None
+    for key in SANITY_KEYS:
+        if isinstance(ticket.get(key), dict):
+            raw = ticket[key]
+            break
+    if raw is None:
+        return None
+    value = _first_number(raw, SANITY_VALUE_KEYS)
+    if value is None or value <= 0:
+        return None
+    shared = report.get("sanity_bounds") if isinstance(report.get("sanity_bounds"), dict) else {}
+    bounds = raw.get("bounds") if isinstance(raw.get("bounds"), dict) else {}
+    low = _first_number(raw, SANITY_LOW_KEYS) or _first_number(bounds, SANITY_LOW_KEYS) \
+        or _first_number(shared, SANITY_LOW_KEYS) or SANITY_DEFAULT_BOUNDS[0]
+    high = _first_number(raw, SANITY_HIGH_KEYS) or _first_number(bounds, SANITY_HIGH_KEYS) \
+        or _first_number(shared, SANITY_HIGH_KEYS) or SANITY_DEFAULT_BOUNDS[1]
+    if not (0 < low < high):
+        low, high = SANITY_DEFAULT_BOUNDS
+    return value, low, high
+
+
+def fmt_rate_short(value):
+    """A purchases-per-1,000 figure in two or three significant digits."""
+    if value >= 100:
+        return fmt_int(value)
+    if value >= 10:
+        return "%.0f" % value
+    if value >= 1:
+        return "%.1f" % value
+    return ("%.2g" % value)
+
+
+def render_sanity(found):
+    """Tiny log-scale band: the two reference bounds and a dot for this ticket."""
+    value, low, high = found
+    lo_d, hi_d = math.log10(low) - 0.5, math.log10(high) + 0.5
+    lo_d, hi_d = min(lo_d, math.log10(value) - 0.2), max(hi_d, math.log10(value) + 0.2)
+
+    def pos(v):
+        return 100.0 * (math.log10(v) - lo_d) / (hi_d - lo_d)
+
+    inside = low <= value <= high
+    return (
+        '<div class="num san-val%s">%s</div>'
+        '<div class="san" title="%s per 1,000 promotion impressions. Reference: cold traffic %s, warm email list %s.">'
+        '<span class="san-band" style="left:%.1f%%;width:%.1f%%"></span>'
+        '<span class="san-dot" style="left:%.1f%%"></span></div>'
+        '%s'
+    ) % (
+        "" if inside else " bad", fmt_rate_short(value),
+        fmt_rate_short(value), fmt_rate_short(low), fmt_rate_short(high),
+        pos(low), pos(high) - pos(low), pos(value),
+        "" if inside else '<div class="hrs"><span class="over">outside the bounds</span></div>',
+    )
+
+
+def table_notes(report):
+    """Warnings about the run itself (the fit spread ones), shown under the ticket table."""
+    notes = []
+    for text in (dig(report, "fit_spread", "warning"), dig(report, "fit_spread", "experience_warning")):
+        if isinstance(text, str) and text.strip():
+            notes.append(text.strip())
+    for text in report.get("model_warnings") or []:
+        if isinstance(text, str) and text.strip():
+            notes.append(text.strip())
+    seen, out = set(), []
+    for text in notes:
+        if text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
 def render_table(report, charted_names):
-    tickets = report["tickets"]
-    p90s = [dig(t, "revenue", "p90") for t in tickets if t.get("feasible", True)]
+    in_budget, over, ruled_out = group_tickets(report["tickets"])
+    feasible_tickets = in_budget + over
+    saturated = p_sale_saturated(in_budget)
+    p90s = [dig(t, "revenue", "p90") for t in feasible_tickets]
     scale_max = max([v for v in p90s if is_number(v)] or [0.0])
+    per_hour = [t.get("revenue_per_creator_hour") for t in feasible_tickets]
+    per_hour_max = max([v for v in per_hour if is_number(v)] or [0.0])
+    has_per_hour = any(is_number(v) for v in per_hour)
+    sanity = dict((id(t), sanity_of(t, report)) for t in feasible_tickets)
+    has_sanity = any(sanity.values())
+    columns = 9 + int(has_per_hour) + int(has_sanity)
+
+    def separator(text):
+        return '<tr class="sep"><td colspan="%d">%s</td></tr>' % (columns, text)
+
     rows = []
-    for index, ticket in enumerate(tickets):
-        feasible = ticket.get("feasible", True)
-        revenue = ticket.get("revenue") or {}
-        p_sale = ticket.get("p_at_least_one_sale")
-        rank = ticket.get("rank", index + 1)
-        name = ticket.get("name", "Product %d" % (index + 1))
-
-        classes = []
-        if not feasible:
-            classes.append("infeasible")
-        if name in charted_names:
-            classes.append("charted")
-
-        segment = ticket.get("target_segment")
-        seg_html = '<div class="seg">for %s</div>' % esc(segment) if segment else ""
-        tag_html = '' if feasible else '<span class="tag tag-bad">not feasible</span>'
-
-        if feasible and is_number(p_sale):
-            tone = "good" if p_sale >= 0.5 else "bad"
-            p_html = (
-                '<div class="num big %s">%s</div>'
-                '<div class="meter"><span class="meter-fill %s" style="width:%.1f%%"></span>'
-                '<span class="meter-half"></span></div>'
-            ) % (tone, fmt_pct(p_sale), tone, 100.0 * max(0.0, min(1.0, p_sale)))
-        else:
-            p_html = '<div class="num big muted">n/a</div>'
-
-        if feasible:
-            mean_html = '<div class="num big">%s</div>' % fmt_money(revenue.get("mean"))
-            median_html = '<div class="num">%s</div>' % fmt_money(revenue.get("median"))
-            p10, p90, median = revenue.get("p10"), revenue.get("p90"), revenue.get("median")
-            bar = ""
-            if scale_max > 0 and is_number(p10) and is_number(p90):
-                left = 100.0 * max(0.0, p10) / scale_max
-                width = max(0.6, 100.0 * (p90 - p10) / scale_max)
-                tick = ""
-                if is_number(median):
-                    tick = '<span class="range-med" style="left:%.2f%%"></span>' % (
-                        100.0 * max(0.0, min(scale_max, median)) / scale_max)
-                bar = (
-                    '<div class="range" title="p10 to p90 on a shared scale, tick at the median">'
-                    '<span class="range-seg" style="left:%.2f%%;width:%.2f%%"></span>%s</div>'
-                ) % (left, min(width, 100.0 - left), tick)
-            range_html = (
-                '<div class="num range-text"><span class="dn">&#9662;</span>%s'
-                '<span class="to">to</span><span class="up">&#9652;</span>%s</div>%s'
-            ) % (fmt_money(p10), fmt_money(p90), bar)
-        else:
-            mean_html = median_html = range_html = '<div class="num muted">n/a</div>'
-
-        rows.append(
-            '<tr class="%s">'
-            '<td class="c-rank"><span class="rank">%s</span></td>'
-            '<td class="c-prod"><div class="prod">%s%s</div>%s</td>'
-            '<td class="c-fmt"><span class="tag">%s</span></td>'
-            '<td class="c-num"><div class="num">%s</div></td>'
-            '<td class="c-num c-p">%s</td>'
-            '<td class="c-num">%s</td>'
-            '<td class="c-num">%s</td>'
-            '<td class="c-num c-range">%s</td>'
-            '<td class="c-risk">%s</td>'
-            '</tr>' % (
-                " ".join(classes),
-                esc("#%s" % rank),
-                esc(name), tag_html, seg_html,
-                esc(ticket.get("type", "n/a")),
-                fmt_price(ticket.get("price")),
-                p_html, mean_html, median_html, range_html,
-                esc(ticket.get("key_risk") or ""),
-            )
-        )
+    groups = (("in", in_budget, None),
+              ("over", over, "Over your time budget"),
+              ("out", ruled_out, "Considered and ruled out by the constraints"))
+    index = 0
+    for group, tickets, heading in groups:
+        if tickets and heading:
+            rows.append(separator(heading))
+        for ticket in tickets:
+            index += 1
+            rows.append(_ticket_row(ticket, index, group, charted_names, saturated, scale_max,
+                                    per_hour_max, has_per_hour, sanity.get(id(ticket)), has_sanity))
 
     metric = report.get("ranking_metric")
     ranked_by = RANK_LABELS.get(metric, metric)
-    hint = ("ranked by %s" % ranked_by) if ranked_by else ""
+    hint_bits = []
+    if ranked_by:
+        hint_bits.append("ranked by %s" % ranked_by)
+    if over and report.get("budget_binds") is not False:
+        hint_bits.append("products that fit the time budget first")
     horizon = report.get("horizon_days") or 30
+
+    p_head = '<th class="c-num c-p%s">P(first sale)</th>' % (" c-p-small" if saturated else "")
+    rev_head = '<th class="c-num c-rev">Expected %sd rev</th>' % esc(horizon)
+    rph_head = '<th class="c-num c-rph">$ per hour</th>' if has_per_hour else ""
+    lead = (rev_head + rph_head + p_head) if saturated else (p_head + rev_head + rph_head)
+    sanity_head = ('<th class="c-num c-san" title="Implied purchases per 1,000 promotion impressions, '
+                   'on a log scale between cold traffic and a warm email list">Sales per 1k views</th>'
+                   if has_sanity else "")
+
+    notes = table_notes(report)
+    notes_html = "".join('<p class="table-note">%s</p>' % esc(text) for text in notes)
+    saturated_html = ""
+    if saturated:
+        saturated_html = (
+            '<p class="table-note quiet">Every product that fits the budget is %s or more likely to make a '
+            'first sale, so that column is shown small: compare on expected revenue%s.</p>'
+        ) % (fmt_pct(P_CERTAIN), " and $ per hour" if has_per_hour else "")
     return (
         '<section class="block">'
         '<div class="strip"><span>Trade tickets</span><span>%s</span></div>'
-        '<div class="table-wrap"><table class="tickets">'
+        '<div class="table-wrap"><table class="tickets%s">'
         '<thead><tr>'
         '<th class="c-rank">#</th><th class="c-prod">Product</th><th class="c-fmt">Format</th>'
-        '<th class="c-num">Price</th><th class="c-num">P(first sale)</th>'
-        '<th class="c-num">Expected %sd rev</th><th class="c-num">Median</th>'
-        '<th class="c-num">P10 to P90</th><th class="c-risk">Key risk</th>'
-        '</tr></thead><tbody>%s</tbody></table></div>'
+        '<th class="c-num">Price</th>%s<th class="c-num c-med">Median</th>'
+        '<th class="c-num">P10 to P90</th>%s<th class="c-risk">Key risk</th>'
+        '</tr></thead><tbody>%s</tbody></table></div>%s%s'
         '</section>'
-    ) % (esc(hint), esc(horizon), "".join(rows))
+    ) % (
+        esc(", ".join(hint_bits)), " saturated" if saturated else "",
+        lead, sanity_head, "".join(rows), notes_html, saturated_html,
+    )
+
+
+def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_hour_max,
+                has_per_hour, sanity, has_sanity):
+    feasible = group != "out"
+    revenue = ticket.get("revenue") or {}
+    p_sale = ticket.get("p_at_least_one_sale")
+    rank = ticket.get("rank", index)
+    name = ticket.get("name", "Product %d" % index)
+
+    classes = []
+    if group == "out":
+        classes.append("infeasible")
+    if group == "over":
+        classes.append("over-budget")
+    if name in charted_names:
+        classes.append("charted")
+
+    kind = esc(ticket.get("type", "n/a"))
+    segment = ticket.get("target_segment")
+    seg_html = '<div class="seg"><span class="tag fmt-inline">%s</span><span class="seg-text">%s</span></div>' % (
+        kind, "for %s" % esc(segment) if segment else "")
+    tag_html = '' if feasible else '<span class="tag tag-bad">ruled out</span>'
+
+    if feasible and is_number(p_sale):
+        tone = "good" if p_sale >= 0.5 else "bad"
+        size = "big" if (not saturated or p_sale < P_CERTAIN) else "small"
+        p_html = (
+            '<div class="num %s %s">%s</div>'
+            '<div class="meter"><span class="meter-fill %s" style="width:%.1f%%"></span>'
+            '<span class="meter-half"></span></div>'
+        ) % (size, tone, fmt_prob(p_sale), tone, 100.0 * max(0.0, min(1.0, p_sale)))
+    else:
+        p_html = '<div class="num muted">n/a</div>'
+    p_cell = '<td class="c-num c-p">%s</td>' % p_html
+
+    rph_cell = ""
+    if has_per_hour:
+        rph = ticket.get("revenue_per_creator_hour")
+        hours = ticket.get("creator_hours")
+        if feasible and is_number(rph):
+            width = 100.0 * max(0.0, rph) / per_hour_max if per_hour_max > 0 else 0.0
+            hours_bits = []
+            flag = ticket.get("budget_flag")
+            if group == "over" and isinstance(flag, str) and flag.strip():
+                text = flag.strip()
+                if text.lower().startswith("over budget:"):
+                    text = text.split(":", 1)[1].strip()
+                hours_bits.append('<span class="over">%s</span>' % esc(text))
+            else:
+                if is_number(hours):
+                    hours_bits.append("<span>%g h of work</span>" % round(hours, 1))
+                if group == "over":
+                    hours_bits.append('<span class="over">over budget</span>')
+            rph_html = (
+                '<div class="num rph">%s</div>'
+                '<div class="meter"><span class="meter-fill amber" style="width:%.1f%%"></span></div>%s'
+            ) % (fmt_per_hour(rph), width,
+                 '<div class="hrs">%s</div>' % "".join(hours_bits) if hours_bits else "")
+        else:
+            rph_html = '<div class="num muted">n/a</div>'
+        rph_cell = '<td class="c-num c-rph">%s</td>' % rph_html
+
+    if feasible:
+        mean_html = '<div class="num big">%s</div>' % fmt_money(revenue.get("mean"))
+        median_html = '<div class="num">%s</div>' % fmt_money(revenue.get("median"))
+        p10, p90, mid = revenue.get("p10"), revenue.get("p90"), revenue.get("median")
+        bar = ""
+        if scale_max > 0 and is_number(p10) and is_number(p90):
+            left = 100.0 * max(0.0, p10) / scale_max
+            width = max(0.6, 100.0 * (p90 - p10) / scale_max)
+            tick = ""
+            if is_number(mid):
+                tick = '<span class="range-med" style="left:%.2f%%"></span>' % (
+                    100.0 * max(0.0, min(scale_max, mid)) / scale_max)
+            bar = (
+                '<div class="range" title="p10 to p90 on a shared scale, tick at the median">'
+                '<span class="range-seg" style="left:%.2f%%;width:%.2f%%"></span>%s</div>'
+            ) % (left, min(width, 100.0 - left), tick)
+        range_html = (
+            '<div class="num range-text"><span class="dn">&#9662;</span>%s'
+            '<span class="to">to</span><span class="up">&#9652;</span>%s</div>%s'
+        ) % (fmt_money(p10), fmt_money(p90), bar)
+        risk_html = '<div class="risk-text">%s</div>' % esc(ticket.get("key_risk") or "")
+    else:
+        mean_html = median_html = range_html = '<div class="num muted">n/a</div>'
+        reason = ticket.get("key_risk") or "Not feasible under the stated constraints."
+        risk_html = '<span class="out-label">Why not</span>%s' % esc(reason)
+    rev_cell = '<td class="c-num c-rev">%s</td>' % mean_html
+    lead = (rev_cell + rph_cell + p_cell) if saturated else (p_cell + rev_cell + rph_cell)
+
+    sanity_cell = ""
+    if has_sanity:
+        sanity_cell = '<td class="c-num c-san">%s</td>' % (
+            render_sanity(sanity) if (feasible and sanity) else '<div class="num muted">n/a</div>')
+
+    return (
+        '<tr class="%s">'
+        '<td class="c-rank"><span class="rank">%s</span></td>'
+        '<td class="c-prod"><div class="prod">%s%s</div>%s</td>'
+        '<td class="c-fmt"><span class="tag">%s</span></td>'
+        '<td class="c-num"><div class="num">%s</div></td>'
+        '%s'
+        '<td class="c-num c-med">%s</td>'
+        '<td class="c-num c-range">%s</td>'
+        '%s'
+        '<td class="c-risk">%s</td>'
+        '</tr>'
+    ) % (
+        " ".join(classes), esc("#%s" % rank),
+        esc(name), tag_html, seg_html, kind,
+        fmt_price(ticket.get("price")),
+        lead, median_html, range_html, sanity_cell, risk_html,
+    )
+
+
+# --------------------------------------------------------------------------
+# Rendering: drivers ("why this product")
+# --------------------------------------------------------------------------
+
+CHECK_TOLERANCE = 5e-4  # relative; the engine's figures are unrounded, so this is generous
+
+
+def valid_drivers(ticket):
+    """The ticket's drivers block if it has what the table needs, else None."""
+    drivers = ticket.get("drivers")
+    if not isinstance(drivers, dict) or not is_number(drivers.get("base_rate")) or drivers["base_rate"] <= 0:
+        return None
+    steps = drivers.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return None
+    if not all(isinstance(step, dict) and is_number(step.get("value")) for step in steps):
+        return None
+    return drivers
+
+
+def pick_driver_ticket(tickets):
+    """The top-ranked feasible ticket, if it carries a drivers breakdown."""
+    for ticket in tickets:
+        if isinstance(ticket, dict) and ticket.get("feasible", True):
+            return ticket if valid_drivers(ticket) else None
+    return None
+
+
+def _close(a, b):
+    return abs(a - b) <= CHECK_TOLERANCE * max(abs(a), abs(b), 1e-300)
+
+
+STABILITY_P_KEYS = ("p_top_unchanged", "p_rank1_unchanged", "p_top1_unchanged", "p_first_unchanged",
+                    "p_number_one_unchanged", "top_holds", "p_unchanged")
+STABILITY_N_KEYS = ("runs", "n_perturbations", "perturbations", "n_runs", "n")
+STABILITY_TAU_KEYS = ("mean_kendall_tau", "kendall_tau_mean", "kendall_tau", "mean_tau")
+STABILITY_PARAM_KEYS = ("most_flipping_parameter", "most_sensitive", "most_sensitive_param", "most_sensitive_parameter", "top_flip_param",
+                        "flips_most", "sensitive_to")
+
+
+def stability_summary(report):
+    """The engine's ranking stability check as plain values, or None when absent."""
+    raw = report.get("stability")
+    if not isinstance(raw, dict):
+        return None
+    share = _first_number(raw, STABILITY_P_KEYS)
+    if share is None:
+        return None
+    if share > 1.0:
+        share = share / 100.0
+    count = _first_number(raw, STABILITY_N_KEYS)
+    tau = _first_number(raw, STABILITY_TAU_KEYS)
+    param = None
+    for key in STABILITY_PARAM_KEYS:
+        value = raw.get(key)
+        if isinstance(value, dict):
+            value = value.get("label") or value.get("name") or value.get("param") or value.get("key")
+        if isinstance(value, str) and value.strip():
+            param = value.strip()
+            break
+    if param is None:
+        # The engine's one-at-a-time sweep: the parameter whose range flips #1 most often.
+        best = 0.0
+        sweep = raw.get("one_at_a_time")
+        for row in sweep if isinstance(sweep, list) else []:
+            if not isinstance(row, dict) or not isinstance(row.get("parameter"), str):
+                continue
+            flips = row.get("flip_share")
+            if is_number(flips) and flips > best:
+                best, param = flips, row["parameter"].strip()
+    return {"share": max(0.0, min(1.0, share)), "count": count, "tau": tau, "param": param}
+
+
+def render_stability(report, ticket):
+    """One line: how often #1 stays #1 when the weights are perturbed. '' when absent."""
+    found = stability_summary(report)
+    if not found or ticket.get("rank", 1) != 1:
+        return ""
+    share = found["share"]
+    tone = "ok" if share >= 0.8 else ("mid" if share >= 0.5 else "bad")
+    if found["count"]:
+        what = "of %s weight perturbations" % fmt_int(found["count"])
+    else:
+        what = "of the weight perturbations"
+    shown = fmt_pct(share)
+    if share < 1.0 and shown == "100%":
+        shown = ">99%"
+    text = "#1 holds in %s %s" % (shown, what)
+    if found["param"]:
+        text += "; most sensitive to: %s" % prettify(found["param"].replace(".", " ")).lower()
+    elif share >= 1.0:
+        text += "; no single parameter flips it"
+    tau = ""
+    if found["tau"] is not None:
+        tau = '<span class="stab-tau">mean Kendall tau %.2f</span>' % found["tau"]
+    return '<p class="stab %s"><span class="stab-text">%s</span>%s</p>' % (tone, esc(text), tau)
+
+
+def render_drivers(report):
+    ticket = pick_driver_ticket(report["tickets"])
+    if ticket is None:
+        return ""
+    drivers = valid_drivers(ticket)
+    base = float(drivers["base_rate"])
+    steps = drivers["steps"]
+
+    # Recompute the running rate here, so the check below is independent of the engine's own column.
+    running = base
+    rows = []
+    row_mismatch = None
+    for step in steps:
+        before = running
+        running = running * float(step["value"])
+        stated = step.get("rate_after")
+        if is_number(stated) and row_mismatch is None and not _close(stated, running):
+            row_mismatch = step.get("label") or step.get("key") or "a step"
+        rows.append((step, before, stated if is_number(stated) else running))
+    product = running
+    final = drivers.get("final_rate")
+    has_final = is_number(final)
+    scale = max([base, product] + [after for _s, _b, after in rows] + ([final] if has_final else []))
+
+    def pos(rate):
+        return 100.0 * max(0.0, rate) / scale
+
+    def why_cell(text):
+        text = esc(text or "")
+        return '<div class="why-text" title="%s">%s</div>' % (text, text)
+
+    def bar(kind, start, end, title):
+        left, right = sorted((pos(start), pos(end)))
+        return (
+            '<div class="wf" title="%s"><span class="wf-seg %s" style="left:%.2f%%;width:%.2f%%"></span></div>'
+        ) % (esc(title), kind, left, right - left)
+
+    body = [
+        '<tr class="wf-total"><td class="d-step">Base rate</td>'
+        '<td class="d-mult"><span class="num muted">start</span></td>'
+        '<td class="d-bar">%s</td><td class="d-rate"><span class="num big">%s</span></td>'
+        '<td class="d-why">%s</td></tr>' % (
+            bar("base", 0.0, base, "Base rate"), fmt_rate(base), why_cell(drivers.get("base_reason")))
+    ]
+    for step, before, after in rows:
+        value = float(step["value"])
+        if abs(value - 1.0) < 5e-4:
+            tone, arrow = "flat", ""
+        elif value > 1.0:
+            tone, arrow = "up", '<span class="arrow">&#9650;</span>'
+        else:
+            tone, arrow = "down", '<span class="arrow">&#9660;</span>'
+        label = step.get("label") or prettify(step.get("key") or "Step")
+        body.append(
+            '<tr class="wf-step %s"><td class="d-step">%s</td>'
+            '<td class="d-mult"><span class="num big mult">%s&times;%.3f</span></td>'
+            '<td class="d-bar">%s</td><td class="d-rate"><span class="num">%s</span></td>'
+            '<td class="d-why">%s</td></tr>' % (
+                tone, esc(label), arrow, value,
+                bar(tone, before, after, "%s: %s to %s" % (label, fmt_rate(before), fmt_rate(after))),
+                fmt_rate(after), why_cell(step.get("reason")))
+        )
+    shown_final = final if has_final else product
+    body.append(
+        '<tr class="wf-total wf-final"><td class="d-step">Final rate</td>'
+        '<td class="d-mult"><span class="num mult-all">&times;%.3f overall</span></td>'
+        '<td class="d-bar">%s</td><td class="d-rate"><span class="num big">%s</span></td>'
+        '<td class="d-why">The conversion rate the simulation is centred on.</td></tr>' % (
+            product / base, bar("final", 0.0, shown_final, "Final rate"), fmt_rate(shown_final))
+    )
+
+    chain = " &times; ".join([fmt_rate(base)] + ["%.3f" % float(step["value"]) for step in steps])
+    if not has_final:
+        check_class, check_tag = "bad", "check"
+        check_text = "The input has no final rate to check against. The steps multiply to %s." % fmt_rate(product)
+    elif _close(product, final) and row_mismatch is None:
+        check_class, check_tag = "ok", "check passed"
+        check_text = (
+            '%s = %s<span class="check-unit"> sales per 1,000 viewers</span>. '
+            "The steps multiply back to the final rate"
+            '<span class="check-fine"> (checked on the unrounded values)</span>.'
+        ) % (chain, fmt_rate(product))
+    elif not _close(product, final):
+        check_class, check_tag = "bad", "check failed"
+        check_text = "%s = %s, but the engine reports a final rate of %s." % (
+            chain, fmt_rate(product), fmt_rate(final))
+    else:
+        check_class, check_tag = "bad", "check failed"
+        check_text = "The running rate printed for %s does not equal the rate before it times its multiplier." % (
+            esc(row_mismatch))
+
+    facts = [esc(ticket.get("type", "")), fmt_price(ticket.get("price"))]
+    if ticket.get("target_segment"):
+        facts.append("for " + esc(ticket["target_segment"]))
+    clipped = '<span class="tag tag-amber">multiplier clipped</span>' if drivers.get("clipped") else ""
+    thesis = ticket.get("thesis")
+    unit = drivers.get("unit") or "purchases per viewer"
+    return (
+        '<section class="block why">'
+        '<div class="strip"><span>Why this product</span>'
+        '<span>how the conversion rate is built, in sales per 1,000 viewers</span></div>'
+        '<div class="why-top"><div class="why-head"><div class="why-title"><span class="rank">%s</span><h2>%s</h2>%s</div>'
+        '<div class="fan-facts">%s</div>%s</div>'
+        '<div class="why-sum">'
+        '<div class="tile"><div class="tile-label">Base rate</div><div class="tile-value">%s</div></div>'
+        '<div class="why-arrow">&times;%.2f</div>'
+        '<div class="tile"><div class="tile-label">Final rate</div><div class="tile-value hi">%s</div></div>'
+        '<div class="why-unit">sales per 1,000 viewers of the promotion posts'
+        '<span>engine unit: %s</span></div>'
+        '</div></div>'
+        '<div class="table-wrap"><table class="drivers">'
+        '<thead><tr><th class="d-step">Step</th><th class="d-mult">Multiplier</th>'
+        '<th class="d-bar">Waterfall</th><th class="d-rate">Rate after</th><th class="d-why">Reason</th></tr></thead>'
+        '<tbody>%s</tbody></table></div>'
+        '<div class="why-foot">%s'
+        '<p class="check %s"><span class="tag tag-%s">%s</span><span class="check-text">%s</span></p></div>'
+        '</section>'
+    ) % (
+        esc("#%s" % ticket.get("rank", 1)), esc(ticket.get("name", "")), clipped,
+        " &middot; ".join(f for f in facts if f),
+        '<p class="thesis">%s</p>' % esc(thesis) if thesis else "",
+        fmt_rate(base), shown_final / base, fmt_rate(shown_final), esc(unit),
+        "".join(body), render_stability(report, ticket), check_class, check_class, check_tag, check_text,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -675,6 +1743,95 @@ def render_fan_table(fan):
     ) % rows
 
 
+LAUNCH_KEYS = ("launch_timeline", "launch_week", "launch")
+LAUNCH_DAY_KEYS = ("days", "day")
+LAUNCH_VALUE_KEYS = ("expected_sales", "expected_daily_sales", "daily_sales", "sales", "mean")
+
+
+def launch_timeline(report):
+    """(ticket, days, expected sales per day, cart-close day or None) for the launch chart, or None."""
+    tickets = [t for t in report.get("tickets") or [] if t.get("feasible", True)]
+    sources = [(report, tickets[0] if tickets else None)] + [(t, t) for t in tickets]
+    for holder, ticket in sources:
+        raw = None
+        for key in LAUNCH_KEYS:
+            if isinstance(holder.get(key), dict):
+                raw = holder[key]
+                break
+        if raw is None:
+            continue
+        values = None
+        for key in LAUNCH_VALUE_KEYS:
+            if isinstance(raw.get(key), list):
+                values = raw[key]
+                break
+        if not values or not all(is_number(v) and v >= 0 for v in values):
+            continue
+        days = None
+        for key in LAUNCH_DAY_KEYS:
+            if isinstance(raw.get(key), list) and len(raw[key]) == len(values) and all(is_number(d) for d in raw[key]):
+                days = raw[key]
+                break
+        if days is None:
+            days = list(range(1, len(values) + 1))
+        close = raw.get("cart_close_day")
+        if not is_number(close):
+            close = days[-1] if (raw.get("cart_close") is True or raw.get("shape") == "cart_close") else None
+        named = raw.get("product") or raw.get("name")
+        if isinstance(named, str):
+            match = [t for t in tickets if t.get("name") == named]
+            ticket = match[0] if match else ticket
+        return ticket, [int(d) if float(d).is_integer() else d for d in days], [float(v) for v in values], close
+    return None
+
+
+def fmt_sales(value):
+    return "%.1f" % value if value < 10 else fmt_int(value)
+
+
+def render_launch(report):
+    """Small bar chart: expected sales per day over the launch week for #1. '' when absent."""
+    found = launch_timeline(report)
+    if not found:
+        return ""
+    ticket, days, values, close = found
+    width, height = 960.0, 270.0
+    left, right, top, bottom = 20.0, 20.0, 34.0, 66.0
+    plot_w, plot_h = width - left - right, height - top - bottom
+    peak = max(values) or 1.0
+    slot = plot_w / len(values)
+    bar_w = min(86.0, slot * 0.62)
+    parts = ['<line class="axis" x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/>' % (
+        left, width - right, top + plot_h, top + plot_h)]
+    for i, (day, value) in enumerate(zip(days, values)):
+        cx = left + slot * (i + 0.5)
+        h = plot_h * value / peak
+        cls = "lbar close" if (close is not None and day == close) else "lbar"
+        parts.append('<rect class="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3"><title>Day %s: %s expected sales</title></rect>' % (
+            cls, cx - bar_w / 2, top + plot_h - h, bar_w, max(h, 1.0), day, fmt_sales(value)))
+        parts.append('<text class="lval" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (
+            cx, top + plot_h - h - 9, fmt_sales(value)))
+        parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">Day %s</text>' % (
+            cx, height - 36, esc(day)))
+        if close is not None and day == close:
+            last = i == len(values) - 1
+            parts.append('<text class="tick close" x="%.1f" y="%.1f" text-anchor="%s">cart closes</text>' % (
+                width - 2 if last else cx, height - 10, "end" if last else "middle"))
+    total = sum(values)
+    first = values[0] / total if total > 0 else 0.0
+    name = (ticket or {}).get("name") or "the top product"
+    rank = (ticket or {}).get("rank", 1)
+    summary = "%s expected sales over %d days, %s of them on day %s" % (
+        fmt_sales(total), len(values), fmt_pct(first), days[0])
+    return (
+        '<article class="fan launch"><div class="launch-text">'
+        '<div class="fan-head"><span class="rank">%s</span><h3>Launch week: %s</h3></div>'
+        '<div class="fan-facts">expected sales per day &middot; %s</div></div>'
+        '<svg class="launch-svg" viewBox="0 0 %d %d" role="img" aria-label="%s">%s</svg>'
+        '</article>'
+    ) % (esc("#%s" % rank), esc(name), esc(summary), width, height, esc(summary), "".join(parts))
+
+
 def render_charts(report, charted, free_y):
     if not charted:
         return (
@@ -696,7 +1853,7 @@ def render_charts(report, charted, free_y):
             )
         facts = [esc(ticket.get("type", "")), fmt_price(ticket.get("price"))]
         if is_number(ticket.get("p_at_least_one_sale")):
-            facts.append("P(first sale) " + fmt_pct(ticket["p_at_least_one_sale"]))
+            facts.append("P(first sale) " + fmt_prob(ticket["p_at_least_one_sale"]))
         if ticket.get("target_segment"):
             facts.append("for " + esc(ticket["target_segment"]))
         thesis = ticket.get("thesis")
@@ -725,21 +1882,30 @@ def render_charts(report, charted, free_y):
     return (
         '<section class="block">'
         '<div class="strip"><span>Fan charts: top %d</span><span>%s</span></div>'
-        '<div class="charts charts-%d">%s</div>'
+        '<div class="charts charts-%d">%s</div>%s'
         '</section>'
-    ) % (len(charted), esc(hint), min(len(charted), 3), "".join(cards))
+    ) % (len(charted), esc(hint), min(len(charted), 3), "".join(cards), render_launch(report))
 
 
 # --------------------------------------------------------------------------
 # Rendering: footer and page
 # --------------------------------------------------------------------------
 
-def render_footer(report):
+def render_footer(report, profile=None, screens=5):
     items = []
+    note = persona_note(report, profile)
+    if note:
+        items.append("<li>%s</li>" % esc(note))
     for text in report.get("warnings") or []:
         items.append('<li class="warn"><span class="tag tag-bad">warning</span>%s</li>' % esc(text))
     for text in report.get("caveats") or []:
         items.append("<li>%s</li>" % esc(text))
+    for key, label in (("reach_note", "Reach"), ("conversion_note", "Conversion")):
+        if isinstance(report.get(key), str) and report[key].strip():
+            items.append("<li>%s: %s</li>" % (label, esc(report[key].strip())))
+    cal = calibration_summary(report)
+    if cal and cal["note"]:
+        items.append("<li>Calibration: %s</li>" % esc(cal["note"]))
     notes = '<ul class="caveats">%s</ul>' % "".join(items) if items else ""
     return (
         '<footer class="foot">'
@@ -747,9 +1913,10 @@ def render_footer(report):
         '<span>model beliefs before launch, not results</span></div>'
         '%s'
         '<p class="keys">Hover or use the arrow keys on a chart for daily values. '
+        'Press 1 to %d to jump to a section, n and p for next and previous. '
         'Press + or - to change the text size, 0 to reset.</p>'
         '</footer>'
-    ) % notes
+    ) % (notes, screens)
 
 
 CSS = r"""
@@ -775,11 +1942,16 @@ b{font-weight:600}
 .block{margin-top:2.2rem}
 
 /* Tear sheet header */
-.tear-main{display:flex;flex-wrap:wrap;gap:1.2rem 3.5rem;align-items:flex-start}
+.tear-main{display:flex;flex-wrap:wrap;gap:1.1rem 3.2rem;align-items:flex-start}
+.tear-main .tile-wide{flex:1 1 18rem}
 .ident{min-width:0}
 .handle{font-family:var(--mono);font-weight:700;font-size:3.2rem;line-height:1.05;letter-spacing:-.02em;
   overflow-wrap:anywhere;margin-top:.95rem}
-.realname{color:var(--ink2);font-size:1rem;margin-top:.35rem}
+.realname{color:var(--ink2);font-size:1rem;margin-top:.35rem;display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .8rem}
+.tag-quiet{color:var(--ink2);border-color:var(--rule2);font-size:.6rem}
+.about{color:var(--ink2);font-size:.9rem;margin-top:.3rem}
+.budget{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem 1rem;margin-top:.85rem}
+.budget-value{font-family:var(--mono);font-size:1.5rem;font-weight:600;white-space:nowrap}
 .tiles{display:flex;flex-wrap:wrap;gap:1rem 2.6rem;align-items:flex-start;flex:1 1 30rem}
 .tile-label{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2)}
 .tile-value{font-family:var(--mono);font-size:1.7rem;font-weight:600;line-height:1.15;margin-top:.15rem}
@@ -791,17 +1963,21 @@ b{font-weight:600}
 .tile-missing .tile-value{color:var(--ink3);font-size:1.1rem;font-weight:400}
 .tile-note{font-family:var(--mono);font-size:.7rem;color:var(--ink2);margin-top:.15rem}
 
+/* Header notes: prior-only and calibration */
+.flags{display:flex;flex-wrap:wrap;gap:.7rem 1.4rem;align-items:stretch;margin-top:1.2rem}
+.flag{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;padding:.55rem .9rem;border:1px solid var(--rule2);
+  background:var(--panel)}
+.flag-text{font-size:1.1rem;font-weight:600}
+.flag-detail{font-family:var(--mono);font-size:.7rem;color:var(--ink2)}
+.flag-prior{border-color:var(--amber);box-shadow:inset 4px 0 0 var(--amber)}
+.flag-prior .flag-text{font-size:1.25rem}
+.flag-cal.ok{box-shadow:inset 4px 0 0 var(--green)}
+.flag-cal.bad{border-color:var(--red);box-shadow:inset 4px 0 0 var(--red)}
+
 /* Factor bars */
-.factors-block{margin-top:1.5rem}
-.sub-label{font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2);
-  margin-bottom:.5rem}
-.sub-hint{margin-left:1.2em;letter-spacing:.04em;text-transform:none;color:var(--ink3)}
-.factors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.15rem 3rem}
-.f-row{display:grid;grid-template-columns:minmax(9em,15em) minmax(6em,1fr) auto;gap:1rem;align-items:center;
-  padding:.38rem 0;list-style:none}
-.f-row::-webkit-details-marker{display:none}
-.has-quotes>.f-row{cursor:pointer}
-.has-quotes>.f-row:hover .f-name,.has-quotes[open] .f-name{color:var(--amber)}
+.factors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.2rem 3rem}
+.f-row{display:grid;grid-template-columns:minmax(9em,15em) minmax(6em,1fr) 9.6rem;gap:1rem;align-items:center;
+  padding:.34rem 0 .2rem}
 .f-name{font-size:1rem;font-weight:500}
 .f-flag{display:inline-block;margin-left:.6em;font-family:var(--mono);font-size:.6rem;letter-spacing:.08em;
   text-transform:uppercase;color:var(--ink2);border:1px solid var(--rule2);padding:.05em .45em;vertical-align:middle}
@@ -814,20 +1990,69 @@ b{font-weight:600}
 .f-val{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .f-val b{font-size:1.2rem}
 .f-range{color:var(--ink2);font-size:.72rem;margin-left:.8em}
-.f-quotes{margin:.1rem 0 .7rem;padding:0 0 0 1.1rem;color:var(--ink2);font-size:.9rem;border-left:2px solid var(--amber);
-  list-style:none}
-.f-quotes li{margin:.25rem 0}
-.f-quotes li::before{content:"\201C"}
-.f-quotes li::after{content:"\201D"}
+.f-quote{color:var(--ink2);font-size:.8rem;line-height:1.3;margin:0 0 .4rem;padding-left:.7rem;
+  border-left:2px solid var(--rule2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.f-quote q{quotes:"\201C" "\201D"}
+.f-more{font-family:var(--mono);font-size:.62rem;color:var(--ink3);margin-left:.8em}
+
+/* Audience panel */
+.asset-grid{display:grid;gap:1.2rem;align-items:stretch}
+.card{background:var(--panel);border:1px solid var(--rule);padding:.85rem 1.1rem .8rem;min-width:0}
+.card-title{font-family:var(--mono);font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2);
+  margin-bottom:.5rem}
+.card-title span{margin-left:1.1em;letter-spacing:.04em;text-transform:none;color:var(--ink3)}
+.card-note{font-family:var(--mono);font-size:.64rem;color:var(--ink3);margin-top:.5rem}
+.card-say{font-size:.8rem;line-height:1.35;color:var(--ink2);margin-top:.5rem}
+.post-svg{display:block;width:100%;height:auto;outline:none}
+.post-svg:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.post-svg text{font-family:var(--mono);fill:var(--ink2)}
+.post-svg .tick{font-size:19px}
+.post-svg .grid{stroke:var(--rule);stroke-width:1}
+.post-svg .axis{stroke:var(--rule2);stroke-width:1}
+.post-svg .med{stroke:var(--amber);stroke-width:2}
+.post-svg .med-cap{font-size:14px;letter-spacing:.12em;fill:var(--amber)}
+.post-svg .med-val{font-size:23px;font-weight:700;fill:var(--ink)}
+.post-svg .pd.org{fill:var(--ink);stroke:var(--panel);stroke-width:2}
+.post-svg .pd.spon{fill:var(--panel);stroke:var(--ink2);stroke-width:2.5}
+.post-svg .pd.on{stroke:var(--amber);stroke-width:3.5}
+.post-svg .phit{fill:transparent;cursor:pointer}
+.post-legend{display:flex;flex-wrap:wrap;gap:.2rem 1.5rem;font-family:var(--mono);font-size:.7rem;color:var(--ink2);
+  margin-top:.35rem}
+.post-legend i{display:inline-block;vertical-align:middle;margin-right:.55em}
+.k-org{width:.7rem;height:.7rem;border-radius:50%;background:var(--ink)}
+.k-spon{width:.7rem;height:.7rem;border-radius:50%;border:2px solid var(--ink2)}
+.k-med{width:1.3rem;height:2px;background:var(--amber)}
+.post-read{font-family:var(--mono);font-size:.74rem;color:var(--ink);margin-top:.45rem;min-height:1.3em}
+.dgroup+.dgroup{margin-top:.75rem}
+.dg-title{font-family:var(--mono);font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);
+  margin-bottom:.15rem}
+.drow{display:grid;grid-template-columns:minmax(4.5em,8em) minmax(3em,1fr) 3em;gap:.7rem;align-items:center;
+  padding:.13rem 0}
+.d-label{font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.d-track{position:relative;height:.42rem;background:var(--panel2)}
+.d-fill{position:absolute;left:0;top:0;bottom:0;background:var(--ink2);border-radius:0 2px 2px 0}
+.d-val{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:.95rem;text-align:right}
+.ret-row{display:grid;grid-template-columns:3.4em minmax(0,1fr);gap:0 .8rem;align-items:baseline;padding:.4rem 0;
+  border-bottom:1px solid var(--rule)}
+.ret-win{font-family:var(--mono);font-weight:700;color:var(--amber);font-size:1.05rem}
+.ret-text{font-size:1.02rem}
+.ret-text b{font-family:var(--mono);font-size:1.35rem}
+.ret-text b.bad{color:var(--red-ink);font-size:1.1rem}
+.ret-sub{grid-column:2;font-family:var(--mono);font-size:.68rem;color:var(--ink2)}
+.mini-stats{display:flex;flex-wrap:wrap;gap:.6rem 2.2rem;margin-top:.8rem}
+.mini-stats .tile-value{font-size:1.5rem}
 
 /* Trade tickets */
 .table-wrap{overflow-x:auto}
 table.tickets{width:100%;border-collapse:collapse}
 .tickets th{font-family:var(--mono);font-size:.66rem;font-weight:500;letter-spacing:.1em;text-transform:uppercase;
-  color:var(--ink2);text-align:left;padding:0 .9rem .5rem;border-bottom:1px solid var(--rule2);white-space:nowrap;
+  color:var(--ink2);text-align:left;padding:0 .6rem .5rem;border-bottom:1px solid var(--rule2);white-space:nowrap;
   vertical-align:bottom}
-.tickets td{padding:.7rem .9rem;border-bottom:1px solid var(--rule);vertical-align:middle}
-.tickets .c-num{text-align:right}
+.tickets td{padding:.7rem .6rem;border-bottom:1px solid var(--rule);vertical-align:middle}
+.tickets .c-num{text-align:right;width:1%;white-space:nowrap}
+.tickets th.c-num{white-space:normal}
+.tickets .c-rank,.tickets .c-fmt{width:1%}
+.tickets .c-prod{min-width:11em}
 .tickets th.c-rank,.tickets td.c-rank{padding-left:.3rem;padding-right:.2rem}
 .tickets tr.charted td{background:var(--panel)}
 .tickets tr.charted td.c-rank{box-shadow:inset 3px 0 0 var(--green)}
@@ -838,6 +2063,9 @@ table.tickets{width:100%;border-collapse:collapse}
   color:var(--ink);border:1px solid var(--rule2);padding:.12em .55em;white-space:nowrap}
 .tag-bad{color:var(--red-ink);border-color:var(--red);margin:0 .7em 0 0}
 .prod .tag-bad{margin:0 0 0 .7em;vertical-align:middle}
+.tag-amber{color:var(--amber);border-color:var(--amber)}
+.tag-ok{color:var(--green-ink);border-color:var(--green)}
+.check .tag-bad{margin:0}
 .num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:1.15rem;white-space:nowrap}
 .num.big{font-size:1.5rem;font-weight:700}
 .num.good{color:var(--green-ink)}
@@ -855,25 +2083,126 @@ table.tickets{width:100%;border-collapse:collapse}
 .range-seg{position:absolute;top:0;bottom:0;background:var(--ink2);border-radius:2px}
 .range-med{position:absolute;top:-.16rem;bottom:-.16rem;width:3px;margin-left:-1.5px;background:var(--ink);
   box-shadow:0 0 0 1.5px var(--bg)}
-.c-risk{color:var(--ink2);font-size:.92rem;min-width:13em;max-width:24em}
-.tickets tr.infeasible td{opacity:.62}
-.tickets tr.infeasible td.c-risk{color:var(--red-ink);opacity:1}
+.c-risk{color:var(--ink2);font-size:.92rem;min-width:9em;width:21%}
+.tickets th.c-rph{color:var(--amber)}
+.tickets tr td.c-rph{background:rgba(255,176,32,.07);box-shadow:inset 1px 0 0 var(--rule2),inset -1px 0 0 var(--rule2)}
+.num.rph{font-size:1.6rem;font-weight:700;color:var(--amber)}
+.meter-fill.amber{background:var(--amber)}
+.hrs{font-family:var(--mono);font-size:.68rem;color:var(--ink2);margin-top:.3rem;white-space:nowrap}
+.hrs span{display:block}
+.hrs .over{color:var(--red-ink)}
+.fmt-inline{display:none;margin-right:.7em}
+.tickets tr.sep td{padding:1.3rem .75rem .45rem;font-family:var(--mono);font-size:.68rem;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--ink2);border-bottom:1px solid var(--rule2)}
+.tickets tr.over-budget td{opacity:.82}
+.tickets tr.over-budget td.c-rph{opacity:1}
+.tickets .num.small{font-size:.95rem;font-weight:500;color:var(--ink2)}
+.tickets .num.small.good{color:var(--ink2)}
+.tickets.saturated th.c-p{color:var(--ink3)}
+.tickets.saturated .c-p .meter{width:4rem;opacity:.6}
+.tickets.saturated .num.big.good{color:var(--amber)}
+.table-note{margin:.7rem 0 0;padding:.45rem .8rem;font-size:.92rem;color:var(--ink);background:var(--panel);
+  border:1px solid var(--rule2);box-shadow:inset 3px 0 0 var(--amber)}
+.table-note::before{content:"Note";font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--amber);margin-right:.9em}
+.table-note.quiet{background:none;border-color:transparent;box-shadow:none;color:var(--ink2);font-size:.82rem;
+  padding:.2rem 0 0}
+.table-note.quiet::before{content:none}
+.c-san{min-width:6rem}
+.san-val{font-size:1.05rem}
+.san-val.bad{color:var(--red-ink)}
+.san{position:relative;height:.7rem;width:7rem;margin:.35rem 0 0 auto}
+.san::before{content:"";position:absolute;left:0;right:0;top:.3rem;height:1px;background:var(--rule2)}
+.san-band{position:absolute;top:.15rem;height:.4rem;background:var(--panel2);border-left:1px solid var(--ink3);
+  border-right:1px solid var(--ink3)}
+.san-dot{position:absolute;top:.05rem;width:.6rem;height:.6rem;margin-left:-.3rem;border-radius:50%;background:var(--ink);
+  box-shadow:0 0 0 2px var(--bg)}
+.tickets tr.infeasible td{opacity:.55}
+.tickets tr.infeasible td.c-risk{color:var(--ink);opacity:1}
+.tickets tr.infeasible td.c-rph{background:none;box-shadow:none}
+.out-label{display:block;font-family:var(--mono);font-size:.64rem;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--red-ink);margin-bottom:.15rem}
+
+/* Why this product: drivers waterfall */
+.why-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .9rem}
+.why-foot{display:flex;flex-direction:column;align-items:flex-start}
+.stab{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .9rem;margin:.55rem 0 0;padding:.3rem .75rem;
+  border:1px solid var(--rule2);background:var(--panel);font-size:1rem;font-weight:600}
+.stab.ok{box-shadow:inset 3px 0 0 var(--green)}
+.stab.mid{box-shadow:inset 3px 0 0 var(--amber)}
+.stab.bad{box-shadow:inset 3px 0 0 var(--red);border-color:var(--red)}
+.stab-tau{font-family:var(--mono);font-size:.72rem;font-weight:400;color:var(--ink2)}
+.drivers td.d-why{width:46%;max-width:0}
+.drivers .why-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drivers tr.open .why-text{white-space:normal;overflow:visible}
+.drivers tr.wf-step,.drivers tr.wf-total{cursor:pointer}
+.why-title .rank{padding-left:0;font-size:1.6rem}
+.why h2{margin:0;font-size:1.9rem;font-weight:600;line-height:1.15}
+.why .thesis{font-size:1.05rem;margin:.5rem 0 0}
+.why-sum{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.6rem 2rem;margin:1.2rem 0 1.1rem}
+.why-sum .tile-value{font-size:2.6rem;font-weight:700;line-height:1.05}
+.why-sum .tile-value.hi{color:var(--green-ink)}
+.why-arrow{font-family:var(--mono);font-size:1.5rem;font-weight:600;color:var(--ink2);padding-bottom:.25rem}
+.why-arrow::before{content:"\2192";margin-right:.5em;color:var(--ink3)}
+.why-arrow::after{content:"\2192";margin-left:.5em;color:var(--ink3)}
+.why-unit{font-size:1rem;color:var(--ink);padding-bottom:.35rem}
+.why-unit span{display:block;font-family:var(--mono);font-size:.68rem;color:var(--ink3);margin-top:.15rem}
+table.drivers{width:100%;border-collapse:collapse}
+.drivers th{font-family:var(--mono);font-size:.66rem;font-weight:500;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--ink2);text-align:left;padding:0 .9rem .5rem;border-bottom:1px solid var(--rule2);white-space:nowrap}
+.drivers td{padding:.72rem .9rem;border-bottom:1px solid var(--rule);vertical-align:middle}
+.drivers .d-mult,.drivers .d-rate{text-align:right;white-space:nowrap}
+.drivers th.d-step,.drivers td.d-step{padding-left:.9rem}
+.drivers td.d-step{font-size:1.2rem;font-weight:600;white-space:nowrap}
+.drivers .d-bar{width:24%;min-width:11rem}
+.drivers td.d-why{color:var(--ink2);font-size:.95rem}
+.drivers tr.wf-total td{background:var(--panel)}
+.drivers tr.wf-total td.d-step{box-shadow:inset 3px 0 0 var(--ink2)}
+.drivers tr.wf-final td.d-step{box-shadow:inset 3px 0 0 var(--green)}
+.drivers tr.wf-final td.d-rate .num{color:var(--green-ink)}
+.drivers tr.wf-final td{border-bottom-color:var(--rule2)}
+.drivers .arrow{font-size:.62em;margin-right:.45em;vertical-align:.12em}
+.drivers tr.up .mult{color:var(--green-ink)}
+.drivers tr.down .mult{color:var(--red-ink)}
+.drivers tr.flat .mult{color:var(--ink3);font-weight:500}
+.drivers .mult-all{color:var(--ink2);font-size:.95rem}
+.drivers td.d-rate .num{font-size:1.5rem}
+.wf{position:relative;height:1rem;border-left:1px solid var(--rule2)}
+.wf-seg{position:absolute;top:.12rem;bottom:.12rem;min-width:3px;border-radius:2px}
+.wf-seg.base{background:var(--ink2);border-radius:0 3px 3px 0}
+.wf-seg.final{background:var(--ink);border-radius:0 3px 3px 0}
+.wf-seg.up{background:var(--green)}
+.wf-seg.down{background:var(--red)}
+.wf-seg.flat{background:var(--ink3);margin-left:-1px}
+.check{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .9rem;margin:1rem 0 0;font-family:var(--mono);
+  font-size:.95rem;line-height:1.5;color:var(--ink)}
+.check.bad{color:var(--red-ink)}
+.check .tag{flex:none}
 
 /* Fan charts */
 .charts{display:grid;gap:1.4rem;grid-template-columns:repeat(2,minmax(0,1fr))}
 .charts-1{grid-template-columns:minmax(0,1fr)}
+.launch{margin-top:1.2rem;max-width:58rem}
+.launch-svg{display:block;width:100%;height:auto;margin-top:.5rem}
+.launch-svg text{font-family:var(--mono);fill:var(--ink2)}
+.launch-svg .tick{font-size:19px}
+.launch-svg .lval{font-size:22px;font-weight:700;fill:var(--ink)}
+.launch-svg .axis{stroke:var(--rule2);stroke-width:1}
+.launch-svg .lbar{fill:var(--ink2)}
+.launch-svg .lbar.close{fill:var(--amber)}
+.launch-svg .tick.close{fill:var(--amber)}
 .charts-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .fan{background:var(--panel);border:1px solid var(--rule);padding:1rem 1.2rem .9rem;min-width:0}
 .fan-head{display:flex;align-items:baseline;gap:.8rem}
 .fan-head .rank{padding-left:0;font-size:1.3rem}
 .fan h3{margin:0;font-size:1.4rem;font-weight:600;line-height:1.2}
 .fan-facts{font-family:var(--mono);font-size:.78rem;color:var(--ink2);margin-top:.3rem}
-.legend{display:flex;flex-wrap:wrap;gap:.3rem 1.8rem;align-items:baseline;margin:.8rem 0 .3rem;
+.legend{display:flex;flex-wrap:wrap;gap:.3rem 2rem;align-items:flex-end;margin:.8rem 0 .3rem;
   font-family:var(--mono);font-variant-numeric:tabular-nums}
-.lg-day{color:var(--ink2);font-size:.8rem;letter-spacing:.1em;min-width:5.2em}
-.lg-day b{color:var(--ink);font-size:1.1rem;letter-spacing:0}
-.lg-item{display:inline-flex;align-items:center;gap:.5rem;white-space:nowrap}
-.lg-item b{font-size:1.45rem;font-weight:700;min-width:3.2em}
+.lg-day{color:var(--ink2);font-size:.8rem;letter-spacing:.1em;min-width:3.4em}
+.lg-day b{display:block;color:var(--ink);font-size:1.45rem;font-weight:700;letter-spacing:0;line-height:1.25}
+.lg-item{display:inline-grid;grid-template-columns:auto 1fr;column-gap:.5rem;align-items:center;white-space:nowrap}
+.lg-item b{grid-column:1 / -1;font-size:1.45rem;font-weight:700;min-width:4em;line-height:1.25}
 .lg-name{color:var(--ink2);font-size:.8rem;letter-spacing:.08em}
 .key{display:inline-block;width:1.5rem;height:4px;border-radius:2px}
 .key.s-p90{background:var(--green)}
@@ -918,13 +2247,87 @@ table.tickets{width:100%;border-collapse:collapse}
 .caveats li.warn{color:var(--ink)}
 .keys{font-family:var(--mono);font-size:.68rem;color:var(--ink3);margin:1rem 0 0}
 
+/* Screens: one per stop of the walkthrough */
+.screen+.screen{margin-top:0}
+html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-type:y proximity}
+.present body{padding-top:0;padding-bottom:0}
+.present .screen{min-height:100vh;padding:1.1rem 0 1.3rem;scroll-snap-align:start}
+.present .screen>.block:first-child{margin-top:0}
+.present .block{margin-top:1.5rem}
+.present .foot{margin-top:0;padding:1.5rem 0 2rem}
+.present .secondary,.present .flag-detail,.present .fan-data,.present .fan .thesis,.present .keys,
+.present .why-unit span,.present .card-note,.present .card-say,.present .tickets .c-fmt,
+.present .f-range{display:none}
+.present .asset{margin-top:.7rem}
+.present .tile-text .tile-value{font-size:1.25rem;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+  overflow:hidden}
+.present .handle{font-size:2.8rem;margin-top:.6rem}
+.present .tile-hero .tile-value{font-size:2.8rem}
+.present .about{display:none}
+.present .budget{margin-top:.5rem}
+.present .tickets .c-med{display:none}
+.present .tickets th,.present .tickets td{padding-left:.6rem;padding-right:.6rem}
+.present .tickets .seg{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center}
+.present .seg-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.present .risk-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.present .tickets tr.sep td{padding-top:.55rem;padding-bottom:.3rem}
+.present .fmt-inline{display:inline-block;flex:none}
+.present .flags{margin-top:.6rem}
+.present .flag .tag{display:none}
+.present .flag-text,.present .flag-prior .flag-text{font-size:1.05rem}
+.present .tear-main{gap:.9rem 3rem}
+.present .f-row{grid-template-columns:minmax(9em,15em) minmax(6em,1fr) 3.4rem;padding-top:.6rem}
+.present .f-quote{font-size:.9rem;margin-bottom:.7rem}
+.present .f-name{font-size:1.15rem}
+.present .drow{padding:.08rem 0}
+.present .why .thesis{display:none}
+.present .why-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:.4rem 2.5rem;
+  margin-bottom:.7rem}
+.present .why-sum{margin:0}
+.present .why-unit,.present .check-fine,.present .check-unit{display:none}
+.present .drivers tr.flat td{padding-top:.12rem;padding-bottom:.12rem}
+.present .drivers tr.flat td.d-step{font-size:.95rem;font-weight:500;color:var(--ink2)}
+.present .drivers tr.flat .num{font-size:1rem}
+.present .check{display:block;font-size:.7rem}
+.present .check .tag{margin-right:.9rem}
+.present .drivers td{padding-top:.2rem;padding-bottom:.2rem}
+.present .drivers .d-bar{width:17%;min-width:9rem}
+.present .drivers td.d-why{font-size:.84rem;width:46%}
+.present .check{margin-top:.6rem}
+.present .why-foot{flex-direction:row;flex-wrap:wrap;align-items:center;gap:0 1.6rem}
+.present .why-foot .stab{font-size:.92rem;padding:.2rem .7rem}
+.present .launch{max-width:none;margin-top:1rem;display:flex;align-items:center;gap:2.5rem;
+  padding-top:.6rem;padding-bottom:.6rem}
+.present .launch-text{flex:1 1 0;min-width:0}
+.present .launch-svg{flex:none;height:8rem;width:auto;margin:0}
+.present .tickets td{padding-top:.3rem;padding-bottom:.3rem}
+.present .prod{font-size:1.05rem}
+.present .tickets .c-prod{min-width:14em}
+.present .tickets .range{min-width:6rem}
+.present .launch-svg .tick{font-size:25px}
+.present .launch-svg .lval{font-size:27px}
+.present .tickets .num.big{font-size:1.3rem}
+.present .tickets .num.rph{font-size:1.4rem}
+.present .tickets td.c-risk{font-size:.8rem}
+.present .tickets .c-risk{width:18%;min-width:8em}
+.present .san{width:5rem}
+.present .c-san{min-width:5.5rem}
+.present .table-note{padding:.3rem .8rem;font-size:.85rem;margin-top:.5rem}
+.present .table-note.quiet{font-size:.75rem;padding:.15rem 0 0;margin-top:.3rem}
+.present .drivers td.d-step{font-size:1.05rem}
+.present .drivers .num{font-size:1.1rem}
+.present .drivers td.d-rate .num{font-size:1.15rem}
+.present .card{padding:.7rem 1rem .65rem}
+
 @media (max-width:1100px){
+  .asset-grid{grid-template-columns:minmax(0,1fr) !important}
   .charts,.charts-3{grid-template-columns:minmax(0,1fr)}
   .factors{grid-template-columns:minmax(0,1fr)}
   .caveats{grid-template-columns:minmax(0,1fr)}
 }
 @media print{
-  html{font-size:11px}
+  html,html.present{font-size:11px}
+  .present .screen{min-height:0}
   .keys{display:none}
 }
 """
@@ -937,8 +2340,54 @@ JS = r"""
     if(e.key==='+'||e.key==='=')scale=Math.min(1.8,scale+0.05);
     else if(e.key==='-'||e.key==='_')scale=Math.max(0.6,scale-0.05);
     else if(e.key==='0')scale=1;
-    else return;
+    else{jump(e.key);return;}
     root.style.setProperty('--scale',String(scale));
+  });
+  var screens=document.querySelectorAll('.screen');
+  function current(){
+    var at=0;
+    for(var i=0;i<screens.length;i++){
+      if(screens[i].getBoundingClientRect().top<=window.innerHeight*0.4)at=i;
+    }
+    return at;
+  }
+  function jump(key){
+    var to=-1;
+    if(key>='1'&&key<='9')to=parseInt(key,10)-1;
+    else if(key==='n')to=current()+1;
+    else if(key==='p')to=current()-1;
+    if(to>=0&&to<screens.length)screens[to].scrollIntoView({block:'start'});
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.drivers tr.wf-step,.drivers tr.wf-total'),function(row){
+    row.addEventListener('click',function(){row.classList.toggle('open');});
+  });
+  var postCards=document.querySelectorAll('.posts-card');
+  Array.prototype.forEach.call(postCards,function(card){
+    var svg=card.querySelector('.post-svg');
+    var out=card.querySelector('[data-role="post-read"]');
+    if(!svg||!out)return;
+    var texts;
+    try{texts=JSON.parse(svg.getAttribute('data-posts'));}catch(err){return;}
+    var rest=out.textContent,dots=svg.querySelectorAll('.pd'),hits=svg.querySelectorAll('.phit'),cur=-1;
+    function show(i){
+      if(cur>=0&&dots[cur])dots[cur].classList.remove('on');
+      cur=i;
+      if(i<0||!dots[i]){cur=-1;out.textContent=rest;return;}
+      dots[i].classList.add('on');
+      out.textContent=texts[i];
+    }
+    Array.prototype.forEach.call(hits,function(hit,i){
+      hit.addEventListener('pointerenter',function(){show(i);});
+      hit.addEventListener('pointerdown',function(){show(i);});
+    });
+    svg.addEventListener('pointerleave',function(){show(-1);});
+    svg.addEventListener('blur',function(){show(-1);});
+    svg.addEventListener('keydown',function(e){
+      var n=texts.length;
+      if(e.key==='ArrowRight'){show(Math.min(n-1,cur+1));e.preventDefault();}
+      else if(e.key==='ArrowLeft'){show(Math.max(0,cur<0?n-1:cur-1));e.preventDefault();}
+      else if(e.key==='Escape'){show(-1);}
+    });
   });
   function money(v){
     var r=Math.round(v);
@@ -999,27 +2448,35 @@ JS = r"""
 """
 
 
-def render_page(report, profile=None, top=2, free_y=False, title=None):
+def render_page(report, profile=None, top=2, free_y=False, title=None, present=False):
     """Return the full HTML document as a string."""
     check_report(report)
+    profile = profile if isinstance(profile, dict) else None
     factors = find_factors(report, profile)
     niche = find_niche(report, profile)
     charted = pick_charted(report["tickets"], max(0, top))
     charted_names = set(t.get("name") for t in charted)
-    creator = report.get("creator") or {}
+    creator = report.get("creator") or dig(profile or {}, "creator") or {}
     page_title = title or ("Tear sheet: %s" % (creator.get("handle") or creator.get("name") or "creator"))
-    body = "".join((
-        render_header(report, profile, factors, niche),
+    # One "screen" per stop of the walkthrough: tear sheet (identity and audience, then the
+    # factor sheet), tickets, why this product, fan charts.
+    screens = [
+        render_header(report, profile, niche) + render_asset(report, profile, present),
+        render_factors(factors),
         render_table(report, charted_names),
+        render_drivers(report),
         render_charts(report, charted, free_y) if top > 0 else "",
-        render_footer(report),
-    ))
+    ]
+    screens = [part for part in screens if part]
+    body = "".join(
+        '<div class="screen" id="s%d">%s</div>' % (number, part) for number, part in enumerate(screens, 1)
+    ) + render_footer(report, profile, len(screens))
     return (
         "<!DOCTYPE html>\n"
-        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<html lang="en"%s>\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         "<title>%s</title>\n<style>%s</style>\n</head>\n<body>\n%s\n<script>%s</script>\n</body>\n</html>\n"
-    ) % (esc(page_title), CSS, body, JS)
+    ) % (' class="present"' if present else "", esc(page_title), CSS, body, JS)
 
 
 def build_parser():
@@ -1031,7 +2488,10 @@ def build_parser():
     parser.add_argument("--run", metavar="PROFILE", help="run the engine on this profile and use its output")
     parser.add_argument("--seed", type=int, default=42, help="seed passed to the engine with --run (default 42)")
     parser.add_argument("--python", default=None, help="interpreter used for --run (default: .venv/bin/python if present)")
-    parser.add_argument("--profile", default=None, help="profile JSON, read for the niche and the factor loadings")
+    parser.add_argument("--profile", default=None,
+                        help="profile JSON, read for the niche, the audience panel, the factors and the fictional flag")
+    parser.add_argument("--present", action="store_true",
+                        help="presentation mode: larger type, fewer secondary stats, one section per screen")
     parser.add_argument("-o", "--out", default=DEFAULT_OUT, help="output HTML file (default: model_report/report.html)")
     parser.add_argument("--top", type=int, default=2, help="number of fan charts (default 2)")
     parser.add_argument("--free-y", action="store_true", help="give each fan chart its own dollar scale")
@@ -1054,7 +2514,8 @@ def main(argv=None):
         profile = load_json_file(profile_path, "profile JSON") if profile_path else None
         if profile is not None and not isinstance(profile, dict):
             raise InputError("the profile JSON must be an object at the top level")
-        page = render_page(report, profile, top=args.top, free_y=args.free_y, title=args.title)
+        page = render_page(report, profile, top=args.top, free_y=args.free_y, title=args.title,
+                           present=args.present)
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
@@ -1073,6 +2534,9 @@ def main(argv=None):
         print("note: no niche in the input. Pass --profile PROFILE.json to fill it from 'interests'.", file=sys.stderr)
     if not find_factors(report, profile):
         print("note: no factor loadings in the input, so the factor bars are left out.", file=sys.stderr)
+    if not render_asset(report, profile):
+        print("note: no posts, growth or demographics in the input, so the audience panel is left out.",
+              file=sys.stderr)
     return 0
 
 

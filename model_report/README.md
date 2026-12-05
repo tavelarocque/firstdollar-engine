@@ -13,25 +13,33 @@ All commands are run from the repo root.
 **1. From the engine, in one step**
 
 ```
-python3 model_report/make_report.py --run model/examples/tiny_account.json --seed 42
+python3 model_report/make_report.py --run model/examples/marcus_banker_bb.json --seed 42
 ```
 
-This shells out to `.venv/bin/python -m model run PROFILE --seed 42 --json`, reads the JSON it prints, and also reads the profile for the niche and the factor loadings. If the engine fails, the script prints the engine's last error line and stops.
+This shells out to `.venv/bin/python -m model run PROFILE --seed 42 --json`, reads the JSON it prints, and also reads the profile, because some of what the page shows is only in the profile (see "Where each piece comes from"). If the engine fails, the script prints the engine's last error line and stops.
 
-**2. From a saved JSON file**
+**2. For the projector**
 
 ```
-.venv/bin/python -m model run model/examples/tiny_account.json --seed 42 --json > /tmp/run.json
-python3 model_report/make_report.py /tmp/run.json --profile model/examples/tiny_account.json
+python3 model_report/make_report.py --run model/examples/marcus_banker_bb.json --seed 42 --present
 ```
 
-A saved run is kept in `examples/tiny_account_report.json` (model 0.2.0, seed 42), so the page can be rebuilt even when the engine is mid-change:
+Same page, laid out as one screen per stop of the walkthrough. See "Presentation mode".
+
+**3. From a saved JSON file**
+
+```
+.venv/bin/python -m model run model/examples/marcus_banker_bb.json --seed 42 --json > /tmp/run.json
+python3 model_report/make_report.py /tmp/run.json --profile model/examples/marcus_banker_bb.json
+```
+
+A saved run is kept in `examples/tiny_account_report.json` (model 0.6.0, seed 42), so a page can be rebuilt even when the engine is mid-change:
 
 ```
 python3 model_report/make_report.py model_report/examples/tiny_account_report.json --profile model/examples/tiny_account.json
 ```
 
-**3. From a pipe**
+**4. From a pipe**
 
 ```
 .venv/bin/python -m model run model/examples/tiny_account.json --seed 42 --json | python3 model_report/make_report.py - --profile model/examples/tiny_account.json
@@ -51,8 +59,9 @@ open model_report/report.html
 | `--run PROFILE.json` | | Run the engine on this profile instead of reading a saved file. |
 | `--seed N` | 42 | Seed passed to the engine with `--run`. |
 | `--python PATH` | `.venv/bin/python` if present | Interpreter used for `--run`. |
-| `--profile PROFILE.json` | the `--run` profile | Profile to read the niche and factor loadings from. |
+| `--profile PROFILE.json` | the `--run` profile | Profile to read the display-only fields from. |
 | `-o`, `--out FILE` | `model_report/report.html` | Where to write the page. |
+| `--present` | off | Presentation mode: larger type, fewer secondary stats, one section per screen. |
 | `--top N` | 2 | How many fan charts to draw (the first N feasible tickets). |
 | `--free-y` | off | Give each fan chart its own dollar scale. By default they share one scale so the charts can be compared by eye. |
 | `--title TEXT` | `Tear sheet: HANDLE` | Browser tab title. |
@@ -61,52 +70,128 @@ Exit code 0 on success, 2 on bad input (missing file, invalid JSON, a profile pa
 
 ## What is on the page
 
-1. **Tear sheet header.** Handle, follower count, niche, then a strip with average views per post, follower tier, hours per week, month 1 target and the 30-day time budget. Factor bars follow when the input carries them.
-2. **Trade tickets.** One row per product in the engine's rank order: product and segment, format, price, P(first sale), expected 30-day revenue, median, p10 to p90, key risk.
-   - P(first sale) is green when a sale is more likely than not (50% or more) and red otherwise. The tick on its bar marks 50%.
+Every piece below is drawn only when its data is in the input. A missing piece leaves no empty box and moves nothing else.
+
+1. **Tear sheet header.**
+   - The handle, or the name when there is no handle. Under it the name, the occupation and location when the profile gives them, and a small **"Fictional demo persona"** tag when the profile has `"fictional": true`. The profile's `note` is the hover text of the tag and is printed with the caveats at the bottom.
+   - **Budget line**, for example "Budget 4 hrs/week, no calls", from `constraints.hours_per_week` and `constraints.calls`.
+   - Follower count and niche.
+   - A strip of secondary stats: average views per post, follower tier, month 1 target, 30-day time budget.
+   - **Prior-only note.** "Conversion is prior-only until your first launch." Shown when the engine reports `conversion_basis: "prior_only"`. For engine output without that field, it is shown when every feasible ticket has `conversion.weight_on_own_data` equal to 0, and failing that when the profile has no `past_sales`.
+   - **Calibration badge.** One line from the engine's `calibration` block: "Calibrated to Stan State of the Creator Economy 2026: within 2.2%". The figure is the largest gap between a tier's simulated and published mean (`ratio` furthest from 1). If the engine says a tier is outside its tolerance the badge turns red and reads "Not calibrated to Stan State of the Creator Economy 2026", naming the worst tier.
+2. **The asset: audience.** Up to three cards, built from the creator's own platform aggregates.
+   - **Views per post.** One dot per post on a log scale, in date order (in listed order when the posts carry no dates). Posts the engine left out of the reach fit are drawn hollow and the legend reads "sponsored: excluded from reach fit". The amber line is the median of the posts in the fit. Hover a dot, or click the chart and use the arrow keys, to read one post.
+   - **Who follows.** Gender, age and top countries as thin horizontal bars (top 5 countries, top 3 in presentation mode).
+   - **Retention and engagement.** One row per growth window, for example "30d kept 58% of new followers" with "+412 net of 710 new follows" under it (net followers over gross follows), then the organic share rate and comment rate as two small stats.
+3. **Factor sheet.** One horizontal bar per factor, with the score, its error bar, and the first quote in small text under the bar ("+2 more" when there are several; hover for all of them). Hover the factor name for the one-line basis. The section is left out when `factors` is null or missing.
+4. **Trade tickets.** One row per product in the engine's rank order: product and segment, format, price, P(first sale), expected 30-day revenue, **$ per hour**, median, p10 to p90, sales per 1,000 views (when the engine sends it), key risk.
+   - Three groups, in this order: products that fit the time budget; then, under an "Over your time budget" line, products the engine flags as over budget; then, under "Considered and ruled out by the constraints", products the constraints rule out, greyed, with the engine's reason under "Why not".
+   - The **$ per hour** column is tinted and set in large amber type, with a bar scaled to the best ticket. Under it are the hours of work, or for an over-budget product the engine's `budget_flag` in red, for example "needs 24 hrs, you have 16".
+   - P(first sale) is green at 50% or more and red below. The tick on its bar marks 50%. A chance of 99.5% or more is printed as ">99%", never as 100%, and one below 0.5% as "<1%".
+   - **When P(first sale) stops separating products.** If every product that fits the budget is at 95% or more (`P_CERTAIN` in the script), the column moves after revenue and $ per hour and is set small, and a quiet line under the table says to compare on expected revenue and $ per hour. A product below 95%, such as a course at 89%, keeps its large amber figure, so the one that differs still stands out.
+   - **Sales per 1,000 views.** Implied purchases per 1,000 promotion impressions on a tiny log scale between two reference bounds, cold traffic (0.01) and a warm email list (186). The band is the span between them and the dot is the product. A value outside the bounds is printed in red with "outside the bounds". The column is left out when no ticket has the field.
+   - **Notes under the table.** The engine's fit-spread warning (`fit_spread.warning`, `fit_spread.experience_warning`, and any `model_warnings`) as small amber notes directly under the table, each once. They also stay in the warnings at the bottom.
    - The bar under p10 to p90 uses one dollar scale for the whole table, with a tick at the median.
-   - Rows with a green edge are the ones charted below. Products the engine marks as not feasible are dimmed and tagged.
-3. **Fan charts.** Cumulative revenue from day 0 to day 30 at p10 (red), p50 (white) and p90 (green), drawn as inline SVG. The row above each chart shows the day 30 values and doubles as the readout when you hover.
-4. **Caveats and warnings** from the engine, printed at the bottom, because the ranges are the model's beliefs before launch and not results.
+   - Rows with a green edge are the ones charted below.
+5. **Why this product.** The drivers waterfall for the top feasible ticket, from `tickets[].drivers`: base rate, then one row per step with its multiplier, the rate after it and the engine's one-line reason, then the final rate.
+   - Rates are shown as sales per 1,000 viewers of the promotion posts (the engine's per-viewer rate times 1,000).
+   - The bar in each row runs from the rate before the step to the rate after it: green when the step raises the rate, red when it lowers it, a tick when it leaves it unchanged.
+   - Steps are rendered in the order the engine sends them, whatever their keys, so a new step in the engine shows up without a change here.
+   - Each reason is one line, cut with "..." when it is long. Hover it for the full text, or click the row to open it.
+   - **Stability line.** When the engine sends a `stability` block, one line under the table: "#1 holds in 94% of 1,000 weight perturbations; most sensitive to: format demand weight", with the mean Kendall tau in small type. Its edge is green at 80% or more, amber from 50%, red below. Left out when the block is missing or has no share.
+   - The check line under the table multiplies the base rate by every multiplier, on the unrounded values, and compares the result with the engine's final rate and with each running rate. It says "check passed" or, in red, what did not match.
+   - The section is left out when the top ticket has no `drivers` block.
+6. **Fan charts.** Cumulative revenue from day 0 to day 30 at p10 (red), p50 (white) and p90 (green), drawn as inline SVG. The row above each chart shows the day 30 values and doubles as the readout when you hover.
+   - **Launch week.** When the engine sends a launch timeline, a small bar chart of expected sales per day for #1 sits under the fan charts, with a line such as "11 expected sales over 7 days, 40% of them on day 1". The cart-close day, when given, is amber and labelled "cart closes".
+7. **Caveats and warnings** from the engine, with its reach, conversion and calibration notes, printed at the bottom, because the ranges are the model's beliefs before launch and not results.
 
-## Where the niche and the factors come from
+## Presentation mode
 
-The engine's output does not carry these yet, so the script looks in the report first and then in the profile.
+`--present` is for the stage. The projector target is 1920 by 1080, browser in full screen.
 
-**Niche:** the first of `niche`, `creator.niche`, `audience.niche` or `interests` (a list is joined with commas). If none is found the tile says so and the script prints a note.
+- Larger base type.
+- One section per screen, in walkthrough order. Each screen fills the window and the page snaps to it:
+  1. Tear sheet: who, budget, the two notes, the audience panel.
+  2. Factor sheet (only when the input has factors).
+  3. Trade tickets.
+  4. Why this product.
+  5. Fan charts.
+- Press `1` to `5` to jump to a screen, `n` for the next one and `p` for the previous one.
+- Secondary detail is hidden so each screen fits: the occupation line, the stats strip under the header, the median column and the format column of the ticket table (the format becomes a tag under the product name), the factor range text, the detail text of the calibration badge, the source lines and the engine's reach note on the audience cards, the thesis lines and the "values as a table" toggles. Key risks are cut to two lines, the sales per 1,000 views unit is dropped from the check line, the launch chart sits beside its title, and waterfall steps that leave the rate unchanged shrink to one small row. Nothing is removed from the normal page.
 
-**Factors:** the first of `factors`, `factor_loadings`, `factor_sheet` or `person_factors`, at the top level or under `creator`. Each score is 0 to 1. Any of these shapes works:
+The screens were checked at 1920 by 1080 with the Marcus profile (6 products in three groups, 11 waterfall steps, 8 factors, plus the stability line, the launch chart and the sales per 1,000 views column). Content ends at about 967 px on the tear sheet, 568 on the factor sheet, 1038 on the tickets, 958 on why this product and 1027 on the fan charts. A profile with many more products, or much longer names, can push a screen past one window; the page then simply scrolls.
+
+## Where each piece comes from
+
+The page reads the engine's output first and the profile second. The engine echoes some of the profile and not the rest, so run with `--run` or pass `--profile` to get everything.
+
+| Piece | Read from | If it is not there |
+|---|---|---|
+| Handle, name, occupation, location | `creator` in the output, then the profile | The name stands in for a missing handle. |
+| Fictional tag and note | `fictional` and `note` at the top level of the output or the profile | No tag. The engine does not echo these today, so they come from the profile. |
+| Niche | the first of `niche`, `creator.niche`, `audience.niche` or `interests` (a list is joined with commas), output then profile | The tile says "not in the input". |
+| Budget | `constraints.hours_per_week`, `constraints.calls` | The line is left out. Either field alone is enough. |
+| Prior-only note | `conversion_basis`, then `tickets[].conversion.weight_on_own_data`, then the profile's `past_sales` | No note. |
+| Calibration badge | `calibration` in the output | No badge. The source name in the badge is fixed text in the script (`CALIBRATION_SOURCE`). |
+| Post dots | `audience.posts[]` in the profile: `views` (required), `date`, `label`, `sponsored`, `shares`, `comments` | No card. A row without a usable `views` number is skipped. |
+| Which posts are hollow | `signals.reach.posts_excluded[]` in the output (matched on label, date and views) | Posts marked `sponsored: true` in the profile. |
+| Median line | `signals.reach.post_fit.median` | The median of the posts that are not left out. |
+| Gender, age, countries | `audience.gender`, `audience.age_bands` (or `age`), `audience.countries` (or `locations`) in the profile, each a list of `{label, share}` or a `{label: share}` map | That group is left out. With none of the three the card is left out. `locations` is titled "Top locations". |
+| Retention | `signals.momentum.windows[]` (`days`, `net_followers`, `gross_follows`, `retention`) | Computed from `audience.growth[]` as net over gross. A window without gross follows is left out. |
+| Share rate, comment rate | `signals.intent.share_rate`, `signals.intent.comment_rate` | Shares and comments over views, pooled over the posts that are not sponsored. No recency weighting in this fallback. |
+| Source lines on the cards | `sources["audience.posts"]`, `sources["audience.growth"]` | The parent key, `sources["audience"]`. No line when that is missing too, or when the value is "missing". |
+| Factors | `factors` in the output, then the profile (also `factor_loadings`, `factor_sheet`, `person_factors`, at the top level or under `creator`) | No factor sheet. |
+| Ruled-out rows | tickets with `feasible: false`, reason from `key_risk` | No separator and no extra rows. |
+| $ per hour | `tickets[].revenue_per_creator_hour`, `creator_hours`, `within_time_budget` | The column is left out when no ticket has it. |
+| Over-budget group | `tickets[].within_time_budget: false` on a feasible ticket, text from `budget_flag` | No "Over your time budget" line. |
+| Notes under the table | `fit_spread.warning`, `fit_spread.experience_warning`, `model_warnings[]` | No note. |
+| Stability line | `stability`: share from `p_top_unchanged` (0 to 1, or a percent), count from `runs`, tau from `mean_kendall_tau`, parameter from `most_flipping_parameter`, else the `one_at_a_time[]` row with the highest `flip_share` above 0. Other spellings the script accepts are listed in `STABILITY_*_KEYS`. | No line. When #1 holds in every run and nothing flips it, the line ends "no single parameter flips it". |
+| Launch week | `launch_timeline` (or `launch_week`, `launch`) at the top level or on a ticket: `days[]`, `expected_sales[]`, optional `cart_close_day` (or `cart_close: true` for the last day), optional `product` to name the ticket | No chart. Days and values that do not pair up, or are not numbers, leave the chart out. |
+| Sales per 1,000 views | `tickets[].sanity` (or `sanity_band`, `plausibility`): `purchases_per_1000`, `cold_traffic`, `warm_email`; bounds may also come from a top-level `sanity_bounds` | Bounds default to 0.01 and 186. No column when no ticket has a value. |
+
+`audience.languages` is not drawn.
+
+## Factor shapes
+
+The schema's shape is the main one:
 
 ```json
-{
-  "factors": {
-    "expertise_depth": 0.71,
-    "credibility": {"score": 0.64, "low": 0.50, "high": 0.74,
-                    "quotes": ["I train every new grad who lands on our unit."]},
-    "demand_pull": {"median": 0.58, "spread": 0.12, "insufficient_evidence": true}
+"factors": {
+  "credibility": {
+    "mean": 0.65, "sd": 0.15, "source": "judged",
+    "basis": "Claims come with countable outcomes. None is verified by a third party yet.",
+    "quotes": ["Four years in IB, closed six deals."],
+    "insufficient_evidence": false
   }
 }
 ```
 
-or a list:
+`mean` is the bar, `mean` plus or minus `sd` is the error bar (the white line under the bar), the first of `quotes` is printed under the bar, `basis` is the hover text of the name, and `insufficient_evidence: true` adds a "thin evidence" tag. Factors are drawn in the order they appear.
+
+These also work, so an earlier or simpler file still renders:
+
+```json
+{"factors": {"reach": 0.18,
+             "demand_pull": {"score": 0.63, "quote": "People keep asking for my meal prep spreadsheet.", "sd": 0.12},
+             "expertise_depth": [0.6, 0.7, 0.8, 0.7, 0.7]}}
+```
 
 ```json
 {"factors": [{"name": "Reach", "score": 0.18, "p10": 0.15, "p90": 0.22}]}
 ```
 
 - Score keys: `score`, `value`, `median`, `mean`, `loading`.
-- Error bar: `low` and `high` (also `lo`/`hi`, `p10`/`p90`, `min`/`max`), a two item list under `range`, `ci`, `interval` or `error_bar`, or a plus or minus amount under `error`, `err`, `spread`, `std`, `sd`.
-- Quotes: `quotes`, `evidence_quotes`, `evidence_quote`, `quote` or `evidence`. A factor with quotes can be clicked to show them.
-- `insufficient_evidence: true` adds a "thin evidence" tag.
-
-If there are no factors in the input, the factor block is left out and nothing else changes.
+- Samples: a bare list of numbers, or a list under `samples`, `scores` or `draws`. The bar shows the median and the error bar runs from the lowest to the highest sample.
+- Error bar: `low` and `high` (also `lo`/`hi`, `p10`/`p90`, `min`/`max`), a two item list under `range`, `ci`, `interval` or `error_bar`, or a plus or minus amount under `error`, `err`, `spread`, `std`, `sd`. A stated range wins over a plus or minus amount, which wins over the range of the samples.
+- Quotes: `quotes`, `evidence_quotes`, `evidence_quote`, `quote` or `evidence`, as one string or a list.
+- A value that carries no score is skipped. Scores are clamped to 0 to 1.
 
 ## On stage
 
-- Type scales with the window width, so put the browser in full screen (the page is tuned for 1920 by 1080).
+- Type scales with the window width, so put the browser in full screen.
 - Press `+` or `-` to change the text size, `0` to reset.
 - Hover a fan chart, or click it and use the left and right arrow keys, to read any day. `Home` and `End` jump to day 0 and day 30.
-- "Values as a table" under each chart opens the same numbers as text.
+- "Values as a table" under each chart opens the same numbers as text (normal mode).
 - The same input always produces the same file, byte for byte: there is no timestamp in the page.
 
 ## Files
