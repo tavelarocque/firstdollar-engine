@@ -27,9 +27,9 @@
         "views_per_sub_median": 4.156463273200644,
         "views_per_sub_q1": 1.4345058509176334,
         "views_per_sub_q3": 14.984515488122161,
-        "engine_views_per_follower_at_median_subs": 0.21697045605507143,
-        "engine_inside_iqr": false,
-        "engine_over_real_median": 0.05220073937715693
+        "engine_views_per_follower_at_median_subs": 1.44652863079416,
+        "engine_inside_iqr": true,
+        "engine_over_real_median": 0.34801910559894705
       },
       {
         "bin": "10K to 100K",
@@ -40,9 +40,9 @@
         "views_per_sub_median": 1.9821115687441844,
         "views_per_sub_q1": 0.6806296590810936,
         "views_per_sub_q3": 6.859037078202069,
-        "engine_views_per_follower_at_median_subs": 0.16098980994868833,
-        "engine_inside_iqr": false,
-        "engine_over_real_median": 0.08122136638891997
+        "engine_views_per_follower_at_median_subs": 1.0669060619546085,
+        "engine_inside_iqr": true,
+        "engine_over_real_median": 0.538267410764659
       },
       {
         "bin": "100K to 1M",
@@ -53,9 +53,9 @@
         "views_per_sub_median": 1.1063047627325995,
         "views_per_sub_q1": 0.4074706730841142,
         "views_per_sub_q3": 3.4912805132042863,
-        "engine_views_per_follower_at_median_subs": 0.13832879706020554,
-        "engine_inside_iqr": false,
-        "engine_over_real_median": 0.1250367906927654
+        "engine_views_per_follower_at_median_subs": 0.5677635293073976,
+        "engine_inside_iqr": true,
+        "engine_over_real_median": 0.5132071635532038
       },
       {
         "bin": "1M+",
@@ -66,9 +66,9 @@
         "views_per_sub_median": 0.6972389931865517,
         "views_per_sub_q1": 0.25683409892864256,
         "views_per_sub_q3": 2.0450027717811907,
-        "engine_views_per_follower_at_median_subs": 0.02297692123064041,
-        "engine_inside_iqr": false,
-        "engine_over_real_median": 0.0329541541066576
+        "engine_views_per_follower_at_median_subs": 0.306130819973198,
+        "engine_inside_iqr": true,
+        "engine_over_real_median": 0.43906153121773317
       }
     ],
     "fit_log_views_per_video_on_log_subs": {
@@ -83,43 +83,43 @@
       "n": 120357
     },
     "engine_implied_slope": {
-      "under_1k to 1k_10k": 0.8523750408857649,
-      "1k_10k to 10k_100k": 0.7157004531318298,
-      "10k_100k to 100k_plus": 0.9548032512627431,
-      "across all midpoints (316 to 316K)": 0.8409595817601127,
-      "above 316K (held flat)": 0.0
+      "under_1k to 1k_10k": 0.7099999999999997,
+      "1k_10k to 10k_100k": 0.7100000000000003,
+      "10k_100k to 100k_plus": 0.7099999999999999,
+      "across all midpoints (316 to 316K)": 0.71,
+      "316K to 31.6M": 0.71
     },
-    "engine_slope_fitted_on_same_channels": 0.7017878831812164,
+    "engine_slope_fitted_on_same_channels": 0.7099999999999983,
     "piecewise_slopes": [
       {
-        "segment": "10K to 32K (engine: 1K_10K to 10K_100K midpoints)",
+        "segment": "10K to 32K",
         "n": 47645,
         "real_b": 0.7411508607946259,
         "real_b_ci95": [
           0.6939980389020945,
           0.7883036826871572
         ],
-        "engine_b": 0.7157004531318294
+        "engine_b": 0.7099999999999991
       },
       {
-        "segment": "32K to 316K (engine: 10K_100K to 100K+ midpoints)",
+        "segment": "32K to 316K",
         "n": 50786,
         "real_b": 0.7263716507970166,
         "real_b_ci95": [
           0.7040888229191804,
           0.7486544786748528
         ],
-        "engine_b": 0.9548032512627443
+        "engine_b": 0.710000000000001
       },
       {
-        "segment": "above 316K (engine: held flat)",
+        "segment": "above 316K",
         "n": 14491,
         "real_b": 0.8139143024991468,
         "real_b_ci95": [
           0.7824764695919026,
           0.8453521354063909
         ],
-        "engine_b": 2.765251935048083e-16
+        "engine_b": 0.7099999999999994
       }
     ],
     "by_category": {
@@ -289,22 +289,24 @@
       ]
     },
     "engine_curve": {
-      "definition": "typical_reach(f) / (planned_promotions x overlap_discount) / f",
-      "planned_promotions": 6,
-      "overlap_discount": 0.6,
+      "definition": "typical_views_per_post(f) / f, from model/conversion.py",
+      "reach_follower_elasticity": 0.71,
+      "reach_ref_followers": 31623.0,
+      "reach_ref_views_per_follower": 1.0,
+      "note": "The engine's slope was set from this test's pooled b, so slope agreement is calibration, not an independent check.",
       "points": {
-        "316": 0.40875527426160324,
-        "3.162K": 0.29075763159648665,
-        "31.623K": 0.15108655107869695,
-        "316.228K": 0.13615352073679612,
-        "3M": 0.014351851851851853,
-        "30M": 0.0014351851851851854
+        "316": 3.8026962443174486,
+        "3.162K": 1.9498982464269023,
+        "31.623K": 1.0,
+        "316.228K": 0.5128623246384132,
+        "3M": 0.2670765305242912,
+        "30M": 0.1369732390763
       },
       "calibration_view_rate": {
-        "under_1k": 0.3,
-        "1k_10k": 0.2,
-        "10k_100k": 0.12,
-        "100k_plus": 0.08
+        "under_1k": 3.8019017521177383,
+        "1k_10k": 1.9498485943902981,
+        "10k_100k": 1.0000020486926255,
+        "100k_plus": 0.5128624346867002
       }
     }
   },

@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from model import priors  # noqa: E402  (read-only import of the engine)
-from model.conversion import typical_reach  # noqa: E402
+from model.conversion import typical_views_per_post  # noqa: E402
 
 YEAR = "2019"
 CHUNK_ROWS = 2_000_000
@@ -62,37 +62,34 @@ UDEMY_NOTE = (
 # ---------------------------------------------------------------------------
 
 def engine_views_per_follower(followers: np.ndarray) -> np.ndarray:
-    """Engine's implied typical views per post per follower.
-
-    typical_reach() is a 30-day reach built as views per post x planned
-    promotions x overlap discount, so views per post is reach divided by
-    (promotions x overlap).
-    """
-    cfg = priors.DEFAULT_CONFIG
+    """Engine's typical views per post per follower, read from the engine's
+    typical_views_per_post() (the reach its conversion is calibrated against)."""
     f = np.asarray(followers, dtype=float)
-    per_post = typical_reach(f, cfg) / (cfg.planned_promotions * cfg.overlap_discount)
-    return per_post / f
+    return typical_views_per_post(f, priors.DEFAULT_CONFIG) / f
 
 
 def engine_calibration_view_rate() -> Dict[str, float]:
-    """The separate median views-per-post-per-follower assumption used by the
-    calibration population, by tier."""
+    """The median views-per-post-per-follower used by the calibration
+    population, by tier (drawn only where it differs from the main curve)."""
     return dict(priors.CALIBRATION_VIEW_RATE)
 
 
+def _engine_slope_between(lo: float, hi: float) -> float:
+    """Slope of log(views per post) on log(followers) between two sizes."""
+    v = engine_views_per_follower(np.array([lo, hi])) * np.array([lo, hi])
+    return float((math.log(v[1]) - math.log(v[0])) / (math.log(hi) - math.log(lo)))
+
+
 def engine_slopes() -> Dict[str, float]:
-    """Slope of log(views per post) on log(followers) implied by the engine."""
+    """Slope of log(views per post) on log(followers) implied by the engine,
+    measured on its curve (not hard-coded), between tier midpoints and above."""
     mids = priors.TIER_LOG10_MIDPOINTS
-    reach = priors.TIER_TYPICAL_MONTHLY_REACH
     keys = [t[0] for t in priors.TIERS]
     out = {}
     for a, b in zip(keys[:-1], keys[1:]):
-        out["{} to {}".format(a, b)] = (math.log10(reach[b]) - math.log10(reach[a])) / (mids[b] - mids[a])
-    first, last = keys[0], keys[-1]
-    out["across all midpoints (316 to 316K)"] = (
-        math.log10(reach[last]) - math.log10(reach[first])
-    ) / (mids[last] - mids[first])
-    out["above 316K (held flat)"] = 0.0
+        out["{} to {}".format(a, b)] = _engine_slope_between(10 ** mids[a], 10 ** mids[b])
+    out["across all midpoints (316 to 316K)"] = _engine_slope_between(10 ** mids[keys[0]], 10 ** mids[keys[-1]])
+    out["316K to 31.6M"] = _engine_slope_between(10 ** mids[keys[-1]], 10 ** (mids[keys[-1]] + 2))
     return out
 
 
@@ -213,12 +210,12 @@ def bin_table(d: pd.DataFrame) -> List[Dict]:
     return rows
 
 
-# Segments of the engine's curve: between tier midpoints it is log-linear,
-# above the last midpoint (316K) typical reach is held flat (slope 0).
+# Size ranges for the piecewise check, cut at the engine's tier midpoints
+# (32K and 316K). An engine with tier-pinned reach can bend at these points.
 SEGMENTS: List[Tuple[str, float, float]] = [
-    ("10K to 32K (engine: 1K_10K to 10K_100K midpoints)", 1e4, 10 ** 4.5),
-    ("32K to 316K (engine: 10K_100K to 100K+ midpoints)", 10 ** 4.5, 10 ** 5.5),
-    ("above 316K (engine: held flat)", 10 ** 5.5, math.inf),
+    ("10K to 32K", 1e4, 10 ** 4.5),
+    ("32K to 316K", 10 ** 4.5, 10 ** 5.5),
+    ("above 316K", 10 ** 5.5, math.inf),
 ]
 
 
@@ -411,7 +408,9 @@ def write_svg(path: Path, bins: List[Dict], fit: Dict, pieces: List[Dict],
     pts = " ".join("{:.1f},{:.1f}".format(X(a), Y(c)) for a, c in zip(xs, ys))
     o.append('<polyline points="{}" fill="none" stroke="{}" stroke-width="2.5"/>'.format(pts, c_eng))
     # engine calibration view-rate points at tier midpoints
-    for key, rate in engine_calibration_view_rate().items():
+    cal = {k: r for k, r in engine_calibration_view_rate().items()
+           if abs(r / engine_views_per_follower(np.array([10 ** priors.TIER_LOG10_MIDPOINTS[k]]))[0] - 1) > 0.01}
+    for key, rate in cal.items():
         lx = priors.TIER_LOG10_MIDPOINTS[key]
         o.append('<circle cx="{:.1f}" cy="{:.1f}" r="4.5" fill="#ffffff" stroke="{}" stroke-width="2"/>'.format(X(lx), Y(math.log10(rate)), c_cal))
 
@@ -429,16 +428,22 @@ def write_svg(path: Path, bins: List[Dict], fit: Dict, pieces: List[Dict],
     o.append('<text x="{}" y="{}" dominant-baseline="middle">Engine typical reach</text>'.format(lx + 34, ly))
     o.append('<text x="{}" y="{}" dominant-baseline="middle" fill="{}">per post, per follower</text>'.format(lx + 34, ly + 14, muted))
     ly += 38
-    o.append('<circle cx="{}" cy="{}" r="4.5" fill="#fff" stroke="{}" stroke-width="2"/>'.format(lx + 13, ly, c_cal))
-    o.append('<text x="{}" y="{}" dominant-baseline="middle">Engine calibration</text>'.format(lx + 34, ly))
-    o.append('<text x="{}" y="{}" dominant-baseline="middle" fill="{}">view rate by tier</text>'.format(lx + 34, ly + 14, muted))
+    if cal:
+        o.append('<circle cx="{}" cy="{}" r="4.5" fill="#fff" stroke="{}" stroke-width="2"/>'.format(lx + 13, ly, c_cal))
+        o.append('<text x="{}" y="{}" dominant-baseline="middle">Engine calibration</text>'.format(lx + 34, ly))
+        o.append('<text x="{}" y="{}" dominant-baseline="middle" fill="{}">view rate by tier</text>'.format(lx + 34, ly + 14, muted))
+    else:
+        ly -= 38
 
     ly += 50
     lo95, hi95 = fit["b_ci95"]
+    engine_b_all = engine_slopes()["across all midpoints (316 to 316K)"]
+    engine_from_fit = getattr(priors, "REACH_FOLLOWER_ELASTICITY", None) is not None
     lines = [
         ("Slope b of log views per video", True),
         ("on log subscribers", True),
         ("Real: {:.2f} (95% CI {:.2f} to {:.2f})".format(fit["b"], lo95, hi95), False),
+        ("Engine: {:.2f}{}".format(engine_b_all, " (set from this fit)" if engine_from_fit else ""), False),
         ("", False),
         ("By range of subscribers", True),
     ] + [
@@ -491,9 +496,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             "piecewise_slopes": pieces,
             "by_category": cat,
             "engine_curve": {
-                "definition": "typical_reach(f) / (planned_promotions x overlap_discount) / f",
-                "planned_promotions": priors.PLANNED_PROMOTIONS,
-                "overlap_discount": priors.OVERLAP_DISCOUNT,
+                "definition": "typical_views_per_post(f) / f, from model/conversion.py",
+                "reach_follower_elasticity": getattr(priors, "REACH_FOLLOWER_ELASTICITY", None),
+                "reach_ref_followers": getattr(priors, "REACH_REF_FOLLOWERS", None),
+                "reach_ref_views_per_follower": getattr(priors, "REACH_REF_VIEWS_PER_FOLLOWER", None),
+                "note": "The engine's slope was set from this test's pooled b, so slope agreement is calibration, not an independent check.",
                 "points": {_fmt_count(f): float(engine_views_per_follower(np.array([f]))[0])
                            for f in [316.0, 3162.0, 31623.0, 316228.0, 3e6, 3e7]},
                 "calibration_view_rate": engine_calibration_view_rate(),

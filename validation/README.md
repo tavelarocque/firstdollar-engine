@@ -24,23 +24,23 @@ It runs in about 10 seconds and peaks at about 0.7 GB of memory. It writes `resu
 
 **Metric.** For each channel, views per new video is total 2019 views divided by total 2019 uploads. Views per subscriber is that figure divided by the channel's mean 2019 subscriber count. We keep channels present for at least 26 weeks that uploaded at least once in 2019: 120,357 of the 132,365 channels with 2019 rows.
 
-**Engine side.** For the engine, typical reach per post per follower is `typical_reach(f) / (6 promotions x 0.6 overlap) / f` (`model/conversion.py`, `model/priors.py`). The chart also plots the separate calibration view rate (30%, 20%, 12% and 8% by tier).
+**Engine side.** For the engine, typical views per post per follower is `typical_views_per_post(f) / f` (`model/conversion.py`). The current engine sets typical views per post to `31,623 x (followers / 31,623) ^ 0.71` with no cap, so views per follower are 1.0x at 31.6K and fall as followers ^ -0.29. The slope 0.71 was taken from this test (see "Before and after" below).
 
 ![Views per subscriber per new video, real channels against the engine](reach_check.svg)
 
 ### Level: median and middle 50% by tier
 
-| Subscribers | Channels | Real median | Real IQR | Engine at the bin's median size | Engine inside IQR? |
-|---|---:|---:|---:|---:|:---:|
-| Under 1K | 2 | n/a | n/a | n/a | not testable |
-| 1K to 10K (fast growers only) | 7,433 | 4.16x | 1.43x to 15.0x | 22% | no |
-| 10K to 100K | 79,250 | 1.98x | 0.68x to 6.86x | 16% | no |
-| 100K to 1M | 28,750 | 1.11x | 0.41x to 3.49x | 14% | no |
-| 1M+ | 4,922 | 0.70x | 0.26x to 2.05x | 2.3% | no |
+| Subscribers | Channels | Real median | Real IQR | Engine at the bin's median size | Engine / real median | Engine inside IQR? |
+|---|---:|---:|---:|---:|---:|:---:|
+| Under 1K | 2 | n/a | n/a | n/a | n/a | not testable |
+| 1K to 10K (fast growers only) | 7,433 | 4.16x | 1.43x to 15.0x | 1.45x | 0.35 | yes, at the edge |
+| 10K to 100K | 79,250 | 1.98x | 0.68x to 6.86x | 1.07x | 0.54 | yes |
+| 100K to 1M | 28,750 | 1.11x | 0.41x to 3.49x | 0.57x | 0.51 | yes |
+| 1M+ | 4,922 | 0.70x | 0.26x to 2.05x | 0.31x | 0.44 | yes |
 
-The engine sits below the 25th percentile in every bin. At the median it is 8% to 13% of the real figure between 10K and 1M subscribers, and 3% above 1M.
+The engine is inside the real middle 50% in all four tiers with data. It sits in the lower half of every box, at 35% to 54% of the real median. In the 1K to 10K bin it is only just above the 25th percentile (1.45x against 1.43x), and in the 1M+ bin it is close to it (0.31x against 0.26x).
 
-**This level gap overstates the miss.** A channel's weekly views include views of its whole back catalogue, not just the videos released that week. Views per new video is therefore an upper bound on what one new post earns. Video-level data would separate the two, but it is a separate 14 GB file that was out of scope. Platform also matters: a YouTube subscriber is not an Instagram or TikTok follower. Read the level comparison as "the engine is at least conservative", not as "the engine is 10 times too low".
+**Sitting below the median is intended.** A channel's weekly views include views of its whole back catalogue, not just the videos released that week. Views per new video is therefore an upper bound on what one new post earns. Video-level data would separate the two, but it is a separate 14 GB file that was out of scope. Platform also matters: a YouTube subscriber is not an Instagram or TikTok follower. An engine at about half the YouTube median is a deliberate discount for both effects. How large that discount should be is not tested here.
 
 ### Shape: slope of log views per video on log subscribers
 
@@ -48,12 +48,21 @@ Fitting `log(views per video) = a + b log(subs)` on all 120,357 channels gives *
 
 | Subscriber range | Real b (95% CI) | Engine b |
 |---|---|---:|
-| 10K to 32K | 0.74 (0.69 to 0.79) | 0.72 |
-| 32K to 316K | 0.73 (0.70 to 0.75) | 0.95 |
-| above 316K | 0.81 (0.78 to 0.85) | 0.00 |
-| all midpoints, 316 to 316K | n/a | 0.84 |
+| 10K to 32K | 0.74 (0.69 to 0.79) | 0.71 |
+| 32K to 316K | 0.73 (0.70 to 0.75) | 0.71 |
+| above 316K | 0.81 (0.78 to 0.85) | 0.71 |
+| pooled | 0.71 (0.707 to 0.720) | 0.71 |
 
-The engine's pooled slope fitted on the same channels is 0.70, almost equal to the real 0.71, but that match is a coincidence. The engine has a steep segment (0.95) followed by a flat one (0, where `typical_reach` is held constant above the 100K+ midpoint). In the real data the slope stays between 0.73 and 0.81 throughout. The flat hold makes the engine's reach per follower fall as 1/followers above 316K, which the data does not show.
+**The pooled match is by construction.** The engine's slope was set from this fit, so it is calibration, not an independent check. What the test still shows: one constant slope describes the data well. The real slope stays between 0.73 and 0.81 in every size range, with no cap or bend at the tier midpoints. The one gap is above 316K, where the real slope (0.81, CI 0.78 to 0.85) is steeper than 0.71. The engine therefore slightly understates how reach keeps growing for the largest accounts, by about 0.1 in the exponent.
+
+### Before and after the engine recalibrated reach
+
+The first run of this test (commit 317dcef, chart in [reach_check_before.svg](reach_check_before.svg)) found two problems with the engine's earlier tier-pinned reach:
+
+- **Level.** It sat below the 25th percentile in every tier, at 3% to 13% of the real median (22%, 16%, 14% and 2.3% views per follower at the bin medians).
+- **Shape.** Its slope was 0.72, then 0.95 between 32K and 316K, then 0 above 316K, because typical reach was held constant above the 100K+ midpoint. Its views per follower therefore fell as 1/followers for large accounts. The pooled slope (0.70) happened to match the data's 0.71 only because these segments averaged out.
+
+The engine now uses one uncapped power law with b = 0.71 and 1.0x views per follower at 31.6K. Both problems are gone: the curve is inside the IQR in every tier and has no cap.
 
 ### Does niche matter? Slope by category
 
