@@ -21,7 +21,10 @@ python3 -m venv .venv
 .venv/bin/python -m model run profile.json --out tickets.json
 .venv/bin/python -m model calibrate
 .venv/bin/python -m pytest model/tests
+.venv/bin/python -m pytest model/tests -m demo -q
 ```
+
+Demo safety net: `-m demo` reruns the demo profiles exactly as the CLI does at seed 42 (Marcus with and without `--ai-assisted`, and the raw Stanley list when it is present) and compares the top 5 order, each P(sale) to 1 decimal and each expected revenue to the dollar against saved snapshots: `examples/demo_snapshot.json`, and `examples/raw/demo_snapshot.json` for the raw file (gitignored with it). The ordinary test run leaves these out and prints the command at the end. After a deliberate model change, accept the new numbers with `--update-demo`.
 
 `run` prints a plain-text summary. With `--json` it prints only the full output as JSON: tickets with their drivers and fan chart data, the best pair, the winner's curse check, the calibration summary and the text summary. An app in any language can shell out and parse stdout. Exit code 2 means the profile is invalid; the problems are listed on stderr.
 
