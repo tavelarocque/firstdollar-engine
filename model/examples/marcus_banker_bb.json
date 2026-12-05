@@ -166,7 +166,7 @@
       }
     ],
     "posts": [
-      {"date": "2026-12-05", "label": "6 AM lift before a 16-hour deal day", "views": 11200, "likes": 640, "comments": 38, "reposts": 12, "shares": 95, "sponsored": false, "tags": []},
+      {"date": "2026-12-05", "label": "6 AM lift before a 16-hour deal day", "views": 11200, "likes": 640, "comments": 38, "reposts": 12, "shares": 95, "sponsored": false, "tags": ["immature"]},
       {"date": "2026-11-30", "label": "what I eat on a 90-hour week", "views": 42500, "likes": 2900, "comments": 160, "reposts": 70, "shares": 610, "sponsored": false, "tags": []},
       {"date": "2026-11-24", "label": "my daughter's first gym visit", "views": 8100, "likes": 720, "comments": 54, "reposts": 6, "shares": 40, "sponsored": false, "tags": []},
       {"date": "2026-11-19", "label": "fixing banker posture", "views": 6300, "likes": 310, "comments": 11, "reposts": 8, "shares": 72, "sponsored": false, "tags": []},
@@ -224,7 +224,7 @@
       "mean": 0.52,
       "sd": 0.05,
       "source": "computed",
-      "basis": "Computed from the analytics: followers 14,200 and median organic views 9,800, each placed on a log scale from 100 to 1,000,000 and averaged. One platform only.",
+      "basis": "Computed from the analytics: followers 14,200 and median organic views 9,400 (10 mature organic posts; the Dec 5 post is 0 days old and tagged immature), each placed on a log scale from 100 to 1,000,000 and averaged. One platform only.",
       "quotes": [
         "Instagram only. I post 3 times a week, early morning."
       ],
@@ -398,7 +398,7 @@
     "constraints.income_target": "missing",
     "audience": "invented dashboard aggregates for the fictional persona",
     "audience.avg_views_per_post": "computed by the model from the 11 organic posts in audience.posts",
-    "audience.posts": "invented, last 60 days; dated evenly from 2026-12-05 back to 2026-10-07, newest first; the original view counts (a cut to a fifth was undone after the reach curve was recalibrated)",
+    "audience.posts": "invented, last 60 days; dated evenly from 2026-12-05 back to 2026-10-07, newest first; the original view counts (a cut to a fifth was undone after the reach curve was recalibrated); the 2026-12-05 post is tagged immature because it is 0 days old at as_of",
     "audience.posts_last_90_days": "missing",
     "audience.engagement_rate": "missing",
     "audience.email_list_size": "persona statement: 0, a real zero",

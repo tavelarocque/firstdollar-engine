@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from model import load_profile, run_model
+from model import ModelConfig, load_profile, run_model
 from model.cli import main
 from model.priors import ModelConfig
 
@@ -254,7 +254,9 @@ def product_of_drivers(drivers):
 
 
 def test_every_ticket_has_drivers_that_multiply_back_to_the_final_rate():
-    report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
+    # Heterogeneity off: it leaves the rates alone, but its heavy tail makes the
+    # simulated sales check below too noisy at 10,000 draws.
+    report = run_model(load_profile(EXAMPLES / "tiny_account.json"), ModelConfig(creator_heterogeneity=False), seed=42)
     for ticket in report["tickets"]:
         drivers = ticket["drivers"]
         assert [step["key"] for step in drivers["steps"]] == [
@@ -364,7 +366,7 @@ def test_close_call_example_is_a_near_tie_at_the_top():
 
 
 @pytest.mark.parametrize("metric", ["p_sale", "ev", "ev_per_hour", "sharpe"])
-def test_a_40_hour_product_cannot_outrank_a_feasible_8_hour_product_on_a_16_hour_budget(metric):
+def test_a_40_hour_product_cannot_outrank_a_feasible_12_hour_product_on_a_16_hour_budget(metric):
     from .helpers import make_profile, product
 
     profile = make_profile(
@@ -379,7 +381,7 @@ def test_a_40_hour_product_cannot_outrank_a_feasible_8_hour_product_on_a_16_hour
     report = run_model(profile, config, seed=11)
     assert report["hours_budget_30_days"] == 16
     course, guide = (next(t for t in report["tickets"] if t["name"] == n) for n in ("Big course", "Small guide"))
-    assert course["creator_hours"] == 40 and guide["creator_hours"] == 8
+    assert course["creator_hours"] == 40 and guide["creator_hours"] == 12
     assert [t["name"] for t in report["tickets"]] == ["Small guide", "Big course"]
     assert course["within_time_budget"] is False and guide["within_time_budget"] is True
     assert course["budget_flag"] == "over budget: needs 40 hrs, you have 16"

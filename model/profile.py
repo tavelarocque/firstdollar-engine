@@ -202,6 +202,15 @@ class CandidateProduct:
     fit_basis: Optional[str] = None
     topic: str = ""
     experience_relevance: Dict[str, RelevanceJudgement] = field(default_factory=dict)
+    # Size of the build, for the creation hours (see priors.py): a download is
+    # a "guide" or a "template", a webinar runs ``sessions`` times, a course
+    # has ``video_hours`` of finished video. None means the default.
+    download_kind: Optional[str] = None
+    sessions: Optional[float] = None
+    video_hours: Optional[float] = None
+
+
+DOWNLOAD_KINDS = ("guide", "template")
 
 
 @dataclass(frozen=True)
@@ -739,6 +748,14 @@ def _parse_candidates(
                 "%s has no relevance judgement for: %s (treated as %s)"
                 % (path, ", ".join(unjudged), priors.EXPERIENCE_RELEVANCE_DEFAULT)
             )
+        kind = item.get("download_kind")
+        if kind is not None and (not isinstance(kind, str) or kind.strip().lower() not in DOWNLOAD_KINDS):
+            problems.append("%s.download_kind must be one of %s, got %r" % (path, ", ".join(DOWNLOAD_KINDS), kind))
+            kind = None
+        elif isinstance(kind, str):
+            kind = kind.strip().lower()
+        sessions = _number(item, "sessions", path, problems, required=False, minimum=0, exclusive_minimum=True)
+        video_hours = _number(item, "video_hours", path, problems, required=False, minimum=0, exclusive_minimum=True)
         if len(problems) > count_before:
             continue
         candidates.append(
@@ -754,6 +771,9 @@ def _parse_candidates(
                 fit_basis=fit_basis,
                 topic=str(item.get("topic") or ""),
                 experience_relevance=relevance,
+                download_kind=kind,
+                sessions=sessions,
+                video_hours=video_hours,
             )
         )
     return candidates

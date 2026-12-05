@@ -9,7 +9,7 @@ import pytest
 from model.priors import DEFAULT_CONFIG, ModelConfig
 from model.profile import ProfileError, parse_profile
 from model.report import run_model
-from model.simulate import simulate_product
+from model.simulate import outreach_scales, simulate_product, simulate_profile
 from model.warm import outreach_expected_sales, warm_conversion_factor, warm_effect
 
 from .helpers import product
@@ -86,6 +86,29 @@ def test_outreach_does_not_make_an_infeasible_product_sell():
     assert not sim.feasible and sim.p_sale == 0.0 and sim.sales.sum() == 0 and sim.outreach_expected_sales == 0.0
 
 
+def test_outreach_scales_with_conversion_and_averages_to_the_flat_rate_in_budget():
+    profile = parse_profile(profile_dict(WARM))
+    config = ModelConfig(n_draws=2_000)
+    sims = simulate_profile(profile, config, seed=4)
+    feasible = [s for s in sims if s.feasible]
+    in_budget = [s for s in feasible if s.within_budget] or feasible
+    assert len({round(s.outreach_scale, 6) for s in feasible}) > 1, "products differ, so do their scales"
+    assert sum(s.outreach_expected_sales for s in in_budget) / len(in_budget) == pytest.approx(1.2, rel=0.05)
+    rate = {s.product.name: s.posterior.mean for s in feasible}
+    best, worst = max(feasible, key=lambda s: rate[s.product.name]), min(feasible, key=lambda s: rate[s.product.name])
+    assert best.outreach_expected_sales > worst.outreach_expected_sales
+    for s in feasible:
+        assert s.outreach_scale == pytest.approx(
+            rate[s.product.name] / (sum(rate[x.product.name] for x in in_budget) / len(in_budget)), rel=0.05
+        )
+    assert all(s.outreach_scale == 0.0 for s in sims if not s.feasible)
+    # Exactly the flat rate on average, from the first-pass simulations.
+    first = [simulate_product(profile, c, config, seed=4) for c in profile.candidates]
+    scales = outreach_scales(first, config)
+    pool = [s for s in first if s.feasible and s.within_budget] or [s for s in first if s.feasible]
+    assert sum(scales[s.product.name] for s in pool) / len(pool) == pytest.approx(1.0, abs=1e-12)
+
+
 def test_driver_line_ticket_fields_and_summary():
     report = run_model(parse_profile(profile_dict(WARM)), ModelConfig(n_draws=2_000), seed=5)
     ticket = report["tickets"][0]
@@ -94,7 +117,7 @@ def test_driver_line_ticket_fields_and_summary():
     assert step["reason"].startswith("Warm network: x1.045 (18% know you personally, 60 contacts).")
     assert "EXTRAPOLATED" in step["reason"] and "ASSUMPTION" in step["reason"]
     assert ticket["conversion"]["warm_network_factor"] == pytest.approx(1.045)
-    assert ticket["outreach_expected_sales"] == pytest.approx(1.2)
+    assert ticket["outreach_expected_sales"] == pytest.approx(1.2 * ticket["outreach_scale"], rel=1e-3)
     rate = ticket["drivers"]["base_rate"]
     for s in ticket["drivers"]["steps"]:
         rate *= s["value"]

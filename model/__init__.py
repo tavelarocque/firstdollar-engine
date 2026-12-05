@@ -29,6 +29,7 @@ from .profile import Profile, ProfileError, load_profile, parse_profile
 from .report import format_summary, run_model
 from .signals import audience_signals, fit_post_views, purchasing_power, resolve_reach
 from .simulate import ProductSimulation, simulate_product, simulate_profile
+from .stability import kendall_tau, rank_stability
 from .thompson import Arm, ThompsonSampler
 
 __version__ = MODEL_VERSION
@@ -65,6 +66,8 @@ __all__ = [
     "shrinkage_weight",
     "simulate_pair",
     "simulate_product",
+    "rank_stability",
+    "kendall_tau",
     "simulate_profile",
     "suggest_conversion_adjustment",
 ]

@@ -441,6 +441,51 @@ def product_experience(
     )
 
 
+def experience_fit_after(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> Dict[str, float]:
+    """Each candidate's experience-adjusted fit score, and nothing else.
+
+    The same result as ``product_experience(...).fit_after``, built with the
+    same helpers but without the per-entry transparency detail, and with the
+    careers merged once for all products. The rank stability check calls it
+    thousands of times.
+    """
+    year = as_of_year(profile)
+    merged = merge_careers(profile.experience, year, config)
+    out: Dict[str, float] = {}
+    for product in profile.candidates:
+        if not (config.experience and merged):
+            out[product.name] = product.fit_score
+            continue
+        total = 0.0
+        weighted_sd = 0.0
+        for career in merged:
+            level, _, _ = _relevance(product, career.roles, config)
+            years_since = 0.0 if career.end_year is None else max(year - career.end_year, 0.0)
+            score = (
+                config.experience_relevance[level]
+                * seniority(career.job_zone, config)
+                * tenure_factor(career.tenure_years, config)
+                * recency_factor(years_since, config)
+                * config.verification_weight[career.verification]
+                * outcome_factor(career.outcome_count, config)
+            )
+            total += score
+            weighted_sd += score * config.verification_sd[career.verification]
+        experience = 1.0 - math.exp(-total)
+        sd = weighted_sd / total if total > 0 else max(config.verification_sd.values())
+        factor = 0.0
+        for name in ("expertise_depth", "credibility"):
+            items = [EvidenceItem(label="experience", x=experience, sigma=sd)]
+            interview = _interview_item(profile, name)
+            if interview is not None:
+                items.append(interview)
+            factor += 0.5 * combine_evidence(items, config)[0]
+        loading = float(config.expertise_loading.get(product.type, 0.0))
+        shift = loading * config.experience_fit_shift * (factor - 0.5) / 0.5
+        out[product.name] = min(max(product.fit_score + shift, 0.0), 1.0)
+    return out
+
+
 def experience_adjusted(
     profile: Profile, config: ModelConfig = DEFAULT_CONFIG
 ) -> Tuple[List[CandidateProduct], Dict[str, ProductExperience]]:

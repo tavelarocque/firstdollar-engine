@@ -4,8 +4,10 @@ Two effects, both switched by ``config.warm_network``:
 
     warm conversion   conversion x ((1 - s) + s x m), with s the share of reach
                       who know the creator personally and m the warm multiplier
-    direct outreach   reachable_contacts x outreach rate expected sales per
-                      product, a separate channel next to the posts
+    direct outreach   reachable_contacts x outreach rate expected sales for the
+                      average in-budget product, scaled per product by its
+                      conversion multiplier (simulate.outreach_scales); a
+                      separate channel next to the posts
 
 This module is the hook for the future vouch/trust feature: vouched buyers
 would raise the warm share, or carry a multiplier of their own, here. The
@@ -59,13 +61,23 @@ def warm_conversion_factor(profile: Profile, config: ModelConfig = DEFAULT_CONFI
 
 
 def outreach_expected_sales(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> float:
-    """Expected sales from direct outreach in the launch window (0 without a warm network)."""
+    """Flat expected sales from direct outreach in the launch window (0 without a warm network).
+
+    This is the average in-budget product's figure; ``simulate.outreach_scales``
+    scales it per product.
+    """
     effect = warm_effect(profile, config)
     return 0.0 if effect is None else effect.outreach_expected_sales
 
 
-def warm_reason(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> str:
-    """One line for the drivers table, with sources and assumptions named."""
+def warm_reason(
+    profile: Profile, config: ModelConfig = DEFAULT_CONFIG, outreach_scale: Optional[float] = None
+) -> str:
+    """One line for the drivers table, with sources and assumptions named.
+
+    ``outreach_scale`` is the product's outreach scale; None describes the
+    flat rate.
+    """
     effect = warm_effect(profile, config)
     if effect is None:
         return "No warm network in the profile: no adjustment."
@@ -79,14 +91,17 @@ def warm_reason(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> str:
     return (
         "%s Warm buyers are taken to convert at %gx cold ones: EXTRAPOLATED from Schmitt, Skiera and "
         "Van den Bulte 2011 (a bank) and Trusov, Bucklin and Pauwels 2009 (sourced range 1.2 to 1.3x). "
-        "Separately, direct outreach adds about %.1f expected sales (%d contacts x %g%%, an ASSUMPTION); "
+        "Separately, direct outreach adds about %.2f expected sales (%d contacts x %g%%, an ASSUMPTION%s); "
         "that channel is not part of this per-viewer rate."
         % (
             head,
             config.warm_conversion_multiplier,
-            effect.outreach_expected_sales,
+            effect.outreach_expected_sales * (1.0 if outreach_scale is None else outreach_scale),
             effect.reachable_contacts,
             100 * config.outreach_purchase_rate,
+            ""
+            if outreach_scale is None
+            else ", x%.2f for this product's conversion against the average in-budget product" % outreach_scale,
         )
     )
 
@@ -106,5 +121,7 @@ def warm_summary(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> Opti
         "outreach_purchase_rate": config.outreach_purchase_rate,
         "outreach_expected_sales_per_product": effect.outreach_expected_sales,
         "note": "The 1.25x warm multiplier is extrapolated from a bank and a social network site; "
-        "the 2% outreach rate is an assumption. Hook for the future vouch/trust feature.",
+        "the 2% outreach rate is an assumption. Outreach sales per product are this average-product "
+        "figure times the product's conversion multiplier over the in-budget average (see each "
+        "ticket's outreach_scale). Hook for the future vouch/trust feature.",
     }

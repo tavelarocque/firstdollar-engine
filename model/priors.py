@@ -126,9 +126,10 @@ REACH_FOLLOWER_ELASTICITY: float = 0.71
 REACH_REF_FOLLOWERS: float = 31_623.0
 
 # ASSUMPTION: typical views per post per follower at F_ref, so
-# V_ref = 1.0 x 31,623 views. It sits between the YouTube median of about
-# 1.1x in the 10K to 100K tier (an upper bound, since YouTube's weekly views
-# include the back catalogue) and one real Instagram account at about 1.2x.
+# V_ref = 1.0 x 31,623 views. 1.0 at 31,623 followers is a deliberate
+# discount: the YouNiverse 10K-100K median is ~1.98x and 100K-1M is ~1.11x,
+# both upper bounds because YouTube weekly views include the back catalogue;
+# one real Instagram account sits at ~1.2x.
 REACH_REF_VIEWS_PER_FOLLOWER: float = 1.0
 
 # Typical 30-day reach = typical views per post x PLANNED_PROMOTIONS x
@@ -217,12 +218,15 @@ INTERPOLATE_TIERS: bool = True
 # reproduce Stan's four tier revenue figures: it absorbs the population
 # averages of the other multipliers (fit, format, segment, price mix, reach
 # spread). Tuned with ``python -m model calibrate --suggest``; re-tune whenever
-# a calibration assumption changes.
+# a calibration assumption changes. Last re-tuned for creator heterogeneity:
+# H has mean 1, but calls are capped at the creator's capacity, which clips
+# the high-H creators, so tiers with more sales needed 1% to 9% more; and
+# again for the 0.5 h prep per call, which lowers call capacity.
 TIER_CONVERSION_ADJUSTMENT: Dict[str, float] = {
-    "under_1k": 0.627,
-    "1k_10k": 0.768,
-    "10k_100k": 0.740,
-    "100k_plus": 0.864,
+    "under_1k": 0.641,
+    "1k_10k": 0.814,
+    "10k_100k": 0.809,
+    "100k_plus": 0.966,
 }
 
 
@@ -399,6 +403,42 @@ CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment", "purchasing_
 # vaguer for large accounts, whose conversion per view is far lower.
 PRIOR_PSEUDO_SALES: float = 5.0
 
+# Creator heterogeneity. Creators in the same follower tier differ widely in
+# what they earn, far more than launch noise around one creator's mean. Without
+# a creator-level term, sales are Poisson around the tier mean and at about 10
+# expected sales a month the chance of no sale is near zero, which overstates
+# P(first sale). So every simulation draw also draws one creator multiplier
+#     H ~ lognormal(mu = -sigma_H^2 / 2, sigma_H),  E[H] = 1,
+# shared by ALL products in that draw (a common random number): the products
+# are compared for the same unknown creator, and since E[H] = 1 the
+# calibration to Stan's tier MEANS is unchanged. H multiplies expected sales
+# from the posts and from direct outreach.
+#
+# ASSUMPTION: sigma_H = 1.6 central, sensitivity range 1.2 to 2.0. Sources:
+#   - Hecker 2023, "Life in Patreonia" (Graphtreon data, about 130K Patreon
+#     projects, Dec 2022): monthly earnings are lognormal with sigma 1.84 and a
+#     median of about $25. https://frankhecker.com/2023/01/21/life-in-patreonia/
+#   - Strauss, Yang and Mazzucato 2025, arXiv 2509.26523: monthly mean / median
+#     ratios of 3.2 to 5.3 across Patreon, YouTube, Instagram and Facebook
+#     (a lognormal mean / median ratio of exp(sigma^2 / 2) gives sigma 1.5 to
+#     1.8).
+#   - Gumroad 2020 annual data: median creator $70 a year, mean about $3,000;
+#     a lognormal fit gives sigma about 2.7. Pooled and annual, so a ceiling,
+#     not a target. https://gumroad.com/blog/p/last-year-in-the-creator-economy
+# 1.6 is below Hecker's 1.84 because conditioning on the follower tier (and on
+# our factors) removes part of the pooled spread.
+CREATOR_HETEROGENEITY: bool = True
+CREATOR_SIGMA_H: float = 1.6
+CREATOR_SIGMA_H_RANGE: Tuple[float, float] = (1.2, 2.0)
+# Own sales history narrows it. ASSUMPTION: sigma_H x (1 - w), where w is the
+# weight the conversion posterior already gives the creator's own data,
+# w = n / (n + k / p_base): n the viewers in past_sales, k the pseudo-sales
+# above and p_base the base conversion rate for the follower count. One w per
+# creator, so H stays common to all products. A creator with no history keeps
+# the full spread; one whose own data dominates the prior keeps almost none.
+# This is the bridge to the Thompson loop: each launch's results add to the
+# own data, raise w, and shrink the creator-level uncertainty further.
+
 # Numerical guard rails for the conversion mean (not a modelling choice).
 CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
 
@@ -507,6 +547,36 @@ EXPERIENCE_FIT_SHIFT: float = 0.15
 FIT_SPREAD_WARNING: float = 0.05
 
 # ---------------------------------------------------------------------------
+# RANK STABILITY CHECK
+# ---------------------------------------------------------------------------
+#
+# How much does the ranking depend on the experience assumptions above? The
+# check perturbs them and reranks the products:
+#   - the expertise loadings of the candidates' formats: Dirichlet draws
+#     centred on the tier weights (normalised to sum to 1) with concentration
+#     STABILITY_LOADING_CONCENTRATION, rescaled so the loadings keep their
+#     total;
+#   - every other experience parameter (relevance levels, seniority, tenure,
+#     recency, verification weights and sds, outcome slope and cap, the factor
+#     prior and the 0.15 fit shift), each times its own uniform factor between
+#     1 - STABILITY_EXPERIENCE_RANGE and 1 + STABILITY_EXPERIENCE_RANGE.
+# Each rerank reuses the main run's draws (common random numbers): every
+# product's conversion draws are rescaled by its change in conversion rate,
+# so only the perturbation moves the result. ASSUMPTION: all settings below
+# are our own choices.
+STABILITY: bool = True
+STABILITY_RUNS: int = 1_000
+STABILITY_LOADING_CONCENTRATION: float = 20.0
+STABILITY_EXPERIENCE_RANGE: float = 0.25
+# Which single parameter flips #1 most often: each parameter is moved alone,
+# the others held at base, over this many evenly spaced quantiles of its own
+# perturbation distribution.
+STABILITY_GRID_POINTS: int = 21
+# Draws per product reused from the main run. Fewer than n_draws keeps the
+# check inside the run-time budget.
+STABILITY_DRAWS: int = 2_000
+
+# ---------------------------------------------------------------------------
 # WARM NETWORK
 # ---------------------------------------------------------------------------
 #
@@ -517,8 +587,11 @@ FIT_SPREAD_WARNING: float = 0.05
 #    WARM_CONVERSION_MULTIPLIER times a cold viewer. With a warm share s of
 #    reach, conversion is multiplied by (1 - s) + s x WARM_CONVERSION_MULTIPLIER.
 # 2. Direct outreach. A separate small channel: reachable_contacts x
-#    OUTREACH_PURCHASE_RATE expected sales per product in the launch window,
-#    on top of the sales from posts.
+#    OUTREACH_PURCHASE_RATE expected sales in the launch window for the
+#    average in-budget product, on top of the sales from posts. Each product
+#    gets that times its conversion multiplier over the in-budget average
+#    (ASSUMPTION: one for one), so a product that converts better also sells
+#    better to contacts. See simulate.outreach_scales.
 #
 # HOOK: this is the term the future vouch/trust feature extends. A buyer who
 # is vouched for by someone in the creator's network would move from the cold
@@ -555,29 +628,74 @@ INTENT_HALF_LIFE_DAYS: float = 90.0
 # ASSUMPTION: the 30-day window holds this many working weeks.
 WEEKS_PER_MONTH: float = 4.0
 
-# ASSUMPTION: one call per available hour. Meeting sales are capped at
-# hours_per_week x WEEKS_PER_MONTH x CALLS_PER_HOUR.
+# ASSUMPTION: a call lasts 1 / CALLS_PER_HOUR hours (one hour).
 CALLS_PER_HOUR: float = 1.0
 
-# ASSUMPTION: creator hours to build and launch each product type in the first
-# 30 days, before any sale.
-BUILD_HOURS: Dict[str, float] = {
-    "download": 8.0,
-    "course": 40.0,
-    "meeting": 3.0,
-    "membership": 20.0,
-    "webinar": 10.0,
-    "community": 24.0,
-}
+# Creation hours in the 30-day window, per format. Central values, with the
+# range the rank stability check draws from. The hours budget rule is
+# unchanged: hours_per_week x WEEKS_PER_MONTH.
+#
+# Download, a PDF guide of about 5,000 words: 12 h (4 to 25). Orbit Media's
+# 2026 blogger survey (n = 1,042) puts writing speed at about 400 words an
+# hour. Templates and checklists: 5 h (1 to 10), a rule of thumb only.
+DOWNLOAD_HOURS: Dict[str, float] = {"guide": 12.0, "template": 5.0}
+DOWNLOAD_HOURS_RANGE: Dict[str, Tuple[float, float]] = {"guide": (4.0, 25.0), "template": (1.0, 10.0)}
+# ASSUMPTION: a download is a guide unless the profile says "template".
+DOWNLOAD_KIND_DEFAULT: str = "guide"
 
-# ASSUMPTION: extra creator hours per sale (delivery time).
-HOURS_PER_SALE: Dict[str, float] = {
-    "download": 0.0,
-    "course": 0.0,
-    "meeting": 1.0,
-    "membership": 0.0,
-    "webinar": 0.0,
-    "community": 0.0,
+# Webinar, 60 minutes on existing know-how: 8 h per session (3 to 20).
+# TwentyThree, State of Webinars 2026 (n = 133); may include team hours.
+WEBINAR_HOURS_PER_SESSION: float = 8.0
+WEBINAR_HOURS_PER_SESSION_RANGE: Tuple[float, float] = (3.0, 20.0)
+
+# Mini course: 40 h per finished hour of video (15 to 80). One Udemy
+# instructor's time log (about 39 to 72 : 1) and the Chapman Alliance 2010
+# survey (instructor-led 43 : 1, Level 1 e-learning 79 : 1; corporate team
+# builds, so an upper bound for a solo creator).
+COURSE_HOURS_PER_VIDEO_HOUR: float = 40.0
+COURSE_HOURS_PER_VIDEO_HOUR_RANGE: Tuple[float, float] = (15.0, 80.0)
+# ASSUMPTION: a mini course has one finished hour of video unless the profile
+# says otherwise.
+COURSE_VIDEO_HOURS_DEFAULT: float = 1.0
+
+# Community and membership: 8 h setup (4 to 15) plus 4 h a week ongoing (1 to
+# 10). Rule of thumb only (Skool creator posts); no survey exists. The ongoing
+# hours count against the budget every week of the window, not once.
+COMMUNITY_SETUP_HOURS: float = 8.0
+COMMUNITY_SETUP_HOURS_RANGE: Tuple[float, float] = (4.0, 15.0)
+COMMUNITY_WEEKLY_HOURS: float = 4.0
+COMMUNITY_WEEKLY_HOURS_RANGE: Tuple[float, float] = (1.0, 10.0)
+
+# 1:1 calls: the session (1 / CALLS_PER_HOUR) plus this much prep and admin per
+# booking. ASSUMPTION, no source. Meeting sales are capped at the bookings the
+# hours budget holds: hours_per_week x WEEKS_PER_MONTH / (session + prep).
+MEETING_PREP_HOURS: float = 0.5
+
+# --ai-assisted (off by default): cut the writing and graphics share of the
+# creation hours by AI_WRITING_CUT. Never recording or live delivery.
+# ASSUMPTION: 30% (range 20 to 40%). Noy and Zhang 2023, Science (randomised:
+# about 40% faster on writing tasks); ATD 2025 survey (37% say AI greatly
+# reduced design time); Tucker 2025 estimate (about 18% on a full course).
+AI_ASSISTED: bool = False
+AI_WRITING_CUT: float = 0.30
+AI_WRITING_CUT_RANGE: Tuple[float, float] = (0.20, 0.40)
+# ASSUMPTION: the writing and graphics share of each part's creation hours.
+#   guide, template      1.0  all writing and design
+#   webinar              0.6  slides and script; rehearsal and the live hour
+#                             are not cut
+#   course               0.6  script, slides, worksheets; recording is not
+#                             cut. 0.6 x 30% = 18%, Tucker's full-course figure
+#   community_setup      0.5  welcome posts and onboarding; platform setup is not
+#   community_weekly     0.0  live engagement
+#   meeting              0.0  live delivery and admin
+AI_WRITING_SHARE: Dict[str, float] = {
+    "guide": 1.0,
+    "template": 1.0,
+    "webinar": 0.6,
+    "course": 0.6,
+    "community_setup": 0.5,
+    "community_weekly": 0.0,
+    "meeting": 0.0,
 }
 
 # ---------------------------------------------------------------------------
@@ -818,13 +936,37 @@ class ModelConfig:
     factor_prior_sd: float = FACTOR_PRIOR_SD
     experience_fit_shift: float = EXPERIENCE_FIT_SHIFT
     fit_spread_warning: float = FIT_SPREAD_WARNING
+    stability: bool = STABILITY
+    stability_runs: int = STABILITY_RUNS
+    stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
+    stability_experience_range: float = STABILITY_EXPERIENCE_RANGE
+    stability_grid_points: int = STABILITY_GRID_POINTS
+    stability_draws: int = STABILITY_DRAWS
     prior_pseudo_sales: float = PRIOR_PSEUDO_SALES
+    creator_heterogeneity: bool = CREATOR_HETEROGENEITY
+    creator_sigma_h: float = CREATOR_SIGMA_H
+    creator_sigma_h_range: Tuple[float, float] = CREATOR_SIGMA_H_RANGE
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 
     weeks_per_month: float = WEEKS_PER_MONTH
     calls_per_hour: float = CALLS_PER_HOUR
-    build_hours: Dict[str, float] = field(default_factory=lambda: dict(BUILD_HOURS))
-    hours_per_sale: Dict[str, float] = field(default_factory=lambda: dict(HOURS_PER_SALE))
+    download_hours: Dict[str, float] = field(default_factory=lambda: dict(DOWNLOAD_HOURS))
+    download_hours_range: Dict[str, Tuple[float, float]] = field(default_factory=lambda: dict(DOWNLOAD_HOURS_RANGE))
+    download_kind_default: str = DOWNLOAD_KIND_DEFAULT
+    webinar_hours_per_session: float = WEBINAR_HOURS_PER_SESSION
+    webinar_hours_per_session_range: Tuple[float, float] = WEBINAR_HOURS_PER_SESSION_RANGE
+    course_hours_per_video_hour: float = COURSE_HOURS_PER_VIDEO_HOUR
+    course_hours_per_video_hour_range: Tuple[float, float] = COURSE_HOURS_PER_VIDEO_HOUR_RANGE
+    course_video_hours_default: float = COURSE_VIDEO_HOURS_DEFAULT
+    community_setup_hours: float = COMMUNITY_SETUP_HOURS
+    community_setup_hours_range: Tuple[float, float] = COMMUNITY_SETUP_HOURS_RANGE
+    community_weekly_hours: float = COMMUNITY_WEEKLY_HOURS
+    community_weekly_hours_range: Tuple[float, float] = COMMUNITY_WEEKLY_HOURS_RANGE
+    meeting_prep_hours: float = MEETING_PREP_HOURS
+    ai_assisted: bool = AI_ASSISTED
+    ai_writing_cut: float = AI_WRITING_CUT
+    ai_writing_cut_range: Tuple[float, float] = AI_WRITING_CUT_RANGE
+    ai_writing_share: Dict[str, float] = field(default_factory=lambda: dict(AI_WRITING_SHARE))
 
     n_draws: int = N_DRAWS
     fan_days: int = FAN_DAYS

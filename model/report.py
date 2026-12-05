@@ -9,12 +9,14 @@ import numpy as np
 
 from . import priors
 from .calibration import calibration_summary
-from .conversion import fit_factor, revenue_anchor, tier_for_followers, tier_label
+from .conversion import creator_sigma, fit_factor, revenue_anchor, tier_for_followers, tier_label
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
 from .signals import audience_signals, purchasing_power
+from .hours import hours_breakdown
+from .stability import rank_stability
 from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
@@ -340,7 +342,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         ("format", "Format demand", post.format_factor, format_reason),
         ("segment", "Target segment", post.segment_factor, segment_reason),
         ("purchasing_power", "Purchasing power", post.purchasing_power_factor, power_reason),
-        ("warm_network", "Warm network", post.warm_network_factor, warm_reason(profile, config)),
+        ("warm_network", "Warm network", post.warm_network_factor, warm_reason(profile, config, sim.outreach_scale)),
         ("clip", "Multiplier clip", clip_value, clip_reason),
         ("own_data", "Own sales data", post.mean / post.prior_mean, own_reason),
     ]
@@ -465,8 +467,10 @@ def build_ticket(
         "ranking_metric_value": headline["ranking_metric_value"],
         "selection_run": _headline(selection_sim, profile, config) if selection_sim else None,
         "outreach_expected_sales": round(sim.outreach_expected_sales, 4),
+        "outreach_scale": round(sim.outreach_scale, 4),
         "within_time_budget": bool(mean_hours <= budget),
         "budget_flag": budget_flag,
+        "hours": hours_breakdown(sim.product, config),
         "capacity": sim.capacity,
         "p_capacity_binds": _prob(p_capacity),
         "reach": {
@@ -556,6 +560,14 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "warm_network": config.warm_network,
         "warm_conversion_multiplier": config.warm_conversion_multiplier,
         "outreach_purchase_rate": config.outreach_purchase_rate,
+        "creator_heterogeneity": config.creator_heterogeneity,
+        "creator_sigma_h": config.creator_sigma_h,
+        "creator_sigma_h_range": list(config.creator_sigma_h_range),
+        "stability_runs": config.stability_runs,
+        "stability_loading_concentration": config.stability_loading_concentration,
+        "stability_experience_range": config.stability_experience_range,
+        "stability_grid_points": config.stability_grid_points,
+        "stability_draws": config.stability_draws,
         "purchasing_power_weights": dict(config.purchasing_power_weights),
         "purchasing_power_default_tier": config.purchasing_power_default_tier,
         "purchasing_power_reference": config.purchasing_power_reference,
@@ -600,6 +612,15 @@ def _assumptions(config: ModelConfig) -> Dict[str, Any]:
         "interpolate_tiers": config.interpolate_tiers,
         "weeks_per_month": config.weeks_per_month,
         "calls_per_hour": config.calls_per_hour,
+        "download_hours": dict(config.download_hours),
+        "webinar_hours_per_session": config.webinar_hours_per_session,
+        "course_hours_per_video_hour": config.course_hours_per_video_hour,
+        "community_setup_hours": config.community_setup_hours,
+        "community_weekly_hours": config.community_weekly_hours,
+        "meeting_prep_hours": config.meeting_prep_hours,
+        "ai_assisted": config.ai_assisted,
+        "ai_writing_cut": config.ai_writing_cut,
+        "ai_writing_share": dict(config.ai_writing_share),
         "fan_decay_tau_days": config.fan_decay_tau_days,
         "kelly_fraction": config.kelly_fraction,
         "kelly_cap": config.kelly_cap,
@@ -635,6 +656,21 @@ def _winners_curse(
     }
 
 
+def _heterogeneity(profile: Profile, config: ModelConfig) -> Dict[str, Any]:
+    """The creator heterogeneity block: the spread used and why."""
+    sigma, weight = creator_sigma(profile.audience.followers, profile.past_sales, config)
+    return {
+        "applied": bool(config.creator_heterogeneity),
+        "sigma_h": round(sigma, 4),
+        "sigma_h_central": config.creator_sigma_h,
+        "sigma_h_range": list(config.creator_sigma_h_range),
+        "weight_on_own_data": round(weight, 4),
+        "note": "One mean-one lognormal multiplier per simulation draw, shared by all products: "
+        "creators in the same tier differ widely. sigma_H 1.6 is an ASSUMPTION below the 1.84 fitted to "
+        "Patreon earnings (Hecker 2023), narrowed by sigma_H x (1 - w) when the creator has own sales data.",
+    }
+
+
 def build_report(
     profile: Profile,
     sims: List[ProductSimulation],
@@ -642,6 +678,7 @@ def build_report(
     config: ModelConfig,
     seed: int,
     fresh: Optional[Dict[str, ProductSimulation]] = None,
+    stability: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the full output document: tickets, pairs, assumptions, summary.
 
@@ -703,6 +740,7 @@ def build_report(
         "conversion_note": PRIOR_ONLY_NOTE if prior_only else OWN_SALES_NOTE,
         "signals": signals,
         "warm_network": warm_summary(profile, config),
+        "creator_heterogeneity": _heterogeneity(profile, config),
         "factors": profile.factors,
         "sources": dict(profile.sources),
         "missing_fields": profile.missing_fields,
@@ -715,6 +753,7 @@ def build_report(
         "warnings": warnings,
         "model_warnings": model_warnings,
         "fit_spread": spread,
+        "stability": stability,
     }
     report["summary"] = format_summary(report)
     return report
@@ -832,11 +871,22 @@ def format_summary(report: Dict[str, Any]) -> str:
         lines.append(report["reach_note"])
     if report.get("conversion_basis") == "prior_only":
         lines.append(report["conversion_note"])
+    spread = report.get("creator_heterogeneity")
+    if spread and spread["applied"]:
+        lines.append(
+            "Creator spread: each draw is a different possible creator (lognormal, sigma %.2f%s), so the "
+            "median is below the mean and the chance of a sale is below what the tier average alone implies."
+            % (
+                spread["sigma_h"],
+                "" if not spread["weight_on_own_data"] else ", narrowed by own sales data",
+            )
+        )
     warm = report.get("warm_network")
     if warm and warm["applied"]:
         lines.append(
             "Warm network: %.0f%% of reach know you personally (conversion x%.3f); direct outreach to %d "
-            "contacts adds about %.1f expected sales per product (assumed %g%%)."
+            "contacts adds about %.1f expected sales to the average in-budget product (assumed %g%%), "
+            "scaled per product by its conversion."
             % (
                 100 * warm["known_personally_share"],
                 warm["conversion_multiplier"],
@@ -944,6 +994,23 @@ def format_summary(report: Dict[str, Any]) -> str:
             )
         lines.append("")
 
+    stability = report.get("stability")
+    if stability and stability["runs"]:
+        lines.append("RANK STABILITY (%d reruns with the experience assumptions perturbed)" % stability["runs"])
+        lines.append(
+            "  #1 (%s) stays #1 in %.0f%% of runs; mean Kendall tau of the full ranking %.2f."
+            % (stability["base_top"], 100 * stability["p_top_unchanged"], stability["mean_kendall_tau"])
+        )
+        most = stability["most_flipping_parameter"]
+        if most:
+            lines.append(
+                "  Most sensitive single parameter: %s (base %g) flips #1 in %.0f%% of its range, to %s."
+                % (most["parameter"], most["base"], 100 * most["flip_share"], most["new_top"])
+            )
+        else:
+            lines.append("  No single parameter flips #1 on its own.")
+        lines.append("")
+
     signal_lines = _signal_lines(report)
     if signal_lines:
         lines.append("AUDIENCE SIGNALS")
@@ -993,7 +1060,8 @@ def run_model(
     sims = simulate_profile(profile, config, seed)
     fresh = resimulate_winners(profile, sims, config, seed)
     pairs = rank_pairs(sims, config)
-    report = build_report(profile, sims, pairs, config, seed, fresh)
+    stability = rank_stability(profile, sims, config, seed) if config.stability else None
+    report = build_report(profile, sims, pairs, config, seed, fresh, stability)
     if include_calibration:
         report["calibration"] = calibration_summary(config)
     return report

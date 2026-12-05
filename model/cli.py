@@ -39,6 +39,8 @@ def _config_from_args(args: argparse.Namespace) -> ModelConfig:
         value = getattr(args, arg_name, None)
         if value is not None:
             overrides[field_name] = value
+    if getattr(args, "ai_assisted", False):
+        overrides["ai_assisted"] = True
     return replace(DEFAULT_CONFIG, **overrides)
 
 
@@ -78,6 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="where reach comes from (default auto: the profile's own posts when it lists "
         "enough, else its average views; tier ignores the person's own view numbers)",
+    )
+
+    run.add_argument(
+        "--ai-assisted",
+        action="store_true",
+        help="cut the writing and graphics share of creation hours by 30%% (an assumption); "
+        "recording and live delivery are never cut",
     )
 
     cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")

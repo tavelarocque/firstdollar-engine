@@ -36,12 +36,19 @@ def test_same_segment_products_share_reach_draws_and_are_correlated():
 
 def test_different_segment_products_are_independent():
     profile = big_profile([product("Guide", segment="Segment A"), product("Course", ptype="course", segment="Segment B")])
-    sim_a = simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=11)
-    sim_b = simulate_product(profile, profile.candidates[1], DEFAULT_CONFIG, seed=11)
+    off = ModelConfig(creator_heterogeneity=False)
+    sim_a = simulate_product(profile, profile.candidates[0], off, seed=11)
+    sim_b = simulate_product(profile, profile.candidates[1], off, seed=11)
     assert not np.array_equal(sim_a.reach, sim_b.reach)
     pair = evaluate_pair(sim_a, sim_b)
     assert not pair.same_segment
     assert abs(pair.correlation) < 0.05
+    # The creator multiplier is shared by all of a creator's products, so with
+    # it on even different-segment products move together.
+    on_a = simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=11)
+    on_b = simulate_product(profile, profile.candidates[1], DEFAULT_CONFIG, seed=11)
+    assert np.array_equal(on_a.creator_z, on_b.creator_z)
+    assert evaluate_pair(on_a, on_b).correlation > 0.05
 
 
 def test_correlated_pair_is_riskier_than_independent_pair_with_same_mean():
@@ -61,7 +68,7 @@ def test_pair_totals_add_up():
     pair = evaluate_pair(sims[0], sims[1])
     assert pair.mean == pytest.approx(sims[0].revenue.mean() + sims[1].revenue.mean())
     assert pair.p10 <= pair.median <= pair.p90
-    assert pair.creator_hours == pytest.approx(48.0)
+    assert pair.creator_hours == pytest.approx(52.0), "a 12 h guide plus a 40 h course"
     assert pair.time_share_a + pair.time_share_b == pytest.approx(1.0)
 
 

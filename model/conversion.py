@@ -329,6 +329,66 @@ def beta_parameters(
     return alpha, beta
 
 
+def creator_sigma(followers: float, past_sales: Optional[PastSales], config: ModelConfig) -> Tuple[float, float]:
+    """(sigma, w): the creator-level spread sigma_H x (1 - w) and the own-data weight w.
+
+    w = n / (n + k / p_base), with n the viewers in the creator's past sales,
+    k the prior's pseudo-sales and p_base the base conversion rate for the
+    follower count. One w per creator, so the multiplier H stays common to all
+    products. 0 spread when heterogeneity is switched off.
+    """
+    if not config.creator_heterogeneity:
+        return 0.0, 0.0
+    viewers = 0.0 if past_sales is None else max(float(past_sales.viewers), 0.0)
+    pseudo_viewers = float(config.prior_pseudo_sales) / float(base_conversion(followers, config))
+    w = shrinkage_weight(viewers, pseudo_viewers)
+    return float(config.creator_sigma_h) * (1.0 - w), w
+
+
+def creator_multiplier(z: ArrayLike, sigma: float) -> np.ndarray:
+    """H = exp(-sigma^2 / 2 + sigma z) for standard normal draws z, so E[H] = 1.
+
+    The draws are then divided by their own sample mean, so the mean is
+    exactly 1 in every run. At sigma 1.6 the sample mean of even 10,000
+    lognormal draws wanders by a few percent (the right tail is heavy); H is
+    there to spread outcomes, not to move the mean.
+    """
+    h = np.exp(-0.5 * sigma * sigma + sigma * np.asarray(z, dtype=float))
+    mean = float(np.mean(h)) if h.size else 1.0
+    return h / mean if mean > 0 else h
+
+
+def creator_quadrature(sigma: float, nodes: int = 40) -> Tuple[np.ndarray, np.ndarray]:
+    """Gauss-Hermite points (h_k, w_k) for averaging over the creator multiplier H.
+
+    E[f(H)] = sum_k w_k f(h_k). The weights sum to 1 and the points are
+    rescaled so sum_k w_k h_k = 1 exactly.
+    """
+    z, w = np.polynomial.hermite_e.hermegauss(int(nodes))
+    w = w / w.sum()
+    h = np.exp(-0.5 * sigma * sigma + sigma * z)
+    return h / float(np.dot(w, h)), w
+
+
+def capped_poisson_mean(rate: ArrayLike, capacity: ArrayLike) -> np.ndarray:
+    """E[min(N, capacity)] for N ~ Poisson(rate), elementwise.
+
+    Sums P(N > k) for k below the capacity. Where exp(-rate) underflows the
+    rate is far above any capacity in use and the answer is min(rate, capacity).
+    """
+    rate = np.asarray(rate, dtype=float)
+    capacity = np.broadcast_to(np.asarray(capacity, dtype=float), rate.shape)
+    top = int(np.max(capacity)) if capacity.size else 0
+    pmf = np.exp(-rate)
+    cdf = pmf.copy()
+    total = np.zeros_like(rate)
+    for k in range(top):
+        total += np.where(k < capacity, 1.0 - cdf, 0.0)
+        pmf = pmf * rate / (k + 1)
+        cdf += pmf
+    return np.where(rate > 700.0, np.minimum(rate, capacity), total)
+
+
 def shrinkage_weight(own_viewers: float, pseudo_viewers: float) -> float:
     """Weight on the creator's own data: n / (n + m)."""
     if own_viewers <= 0:

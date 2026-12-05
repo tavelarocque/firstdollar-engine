@@ -444,7 +444,7 @@ def test_marcus_demo_persona_is_labelled_fictional_and_runs():
     assert all(c.fit_sd == 0.15 and c.fit_basis == "judged" for c in profile.candidates)
 
     report = run_model(profile, ModelConfig(n_draws=2_000), seed=42)
-    assert report["reach_source"] == "posts" and report["signals"]["reach"]["posts_used"] == 11
+    assert report["reach_source"] == "posts" and report["signals"]["reach"]["posts_used"] == 10, "11 organic posts, the Dec 5 one tagged immature"
     assert report["conversion_basis"] == "prior_only"
     call = report["tickets"][-1]
     assert call["name"] == "1:1 coaching" and call["feasible"] is False
@@ -452,5 +452,5 @@ def test_marcus_demo_persona_is_labelled_fictional_and_runs():
     assert report["hours_budget_30_days"] == 16
     assert report["tickets"][0]["fit_basis"] == "judged"
     flagged = report["signals"]["intent"]["flagged_posts"]
-    assert [p["label"] for p in flagged] == ["IB analyst vs associate hours"]
-    assert "how_to_demand" in flagged[0]["tags"]
+    assert [p["label"] for p in flagged] == ["6 AM lift before a 16-hour deal day", "IB analyst vs associate hours"]
+    assert flagged[0]["tags"] == ["immature"] and "how_to_demand" in flagged[1]["tags"]

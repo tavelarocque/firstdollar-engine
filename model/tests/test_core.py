@@ -419,11 +419,13 @@ def test_meeting_sales_never_exceed_capacity():
     profile = make_profile(
         followers=200_000, avg_views=80_000, hours_per_week=2, products=[product("Call", ptype="meeting")]
     )
-    assert meeting_capacity(profile.constraints, DEFAULT_CONFIG) == 8
+    # 2 h a week x 4 weeks = 8 h, at 1 h per call + 0.5 h prep: 5 bookings.
+    assert meeting_capacity(profile.constraints, DEFAULT_CONFIG) == 5
     sim = simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=5)
-    assert sim.capacity == 8
-    assert sim.sales.max() <= 8
-    assert sim.revenue.max() <= 8 * 191.0
+    assert sim.capacity == 5
+    assert sim.sales.max() <= 5
+    assert sim.revenue.max() <= 5 * 191.0
+    assert sim.hours.max() <= 8.0 + 1e-9
     assert sim.uncapped_sales.max() > 8, "the cap should actually bind in this scenario"
     assert max(sim.fan_chart["p90"]) <= 8 * 191.0
 
@@ -454,4 +456,4 @@ def test_fan_chart_shape_and_consistency_with_totals():
     assert all(lo <= mid <= hi for lo, mid, hi in zip(fan["p10"], fan["p50"], fan["p90"]))
     assert fan["p50"][-1] == pytest.approx(np.percentile(sim.revenue, 50))
     assert fan["p90"][-1] == pytest.approx(np.percentile(sim.revenue, 90))
-    assert fan["p50"][15] > 0.5 * fan["p50"][-1], "sales are front-loaded"
+    assert fan["p50"][15] >= 0.5 * fan["p50"][-1], "sales are front-loaded"

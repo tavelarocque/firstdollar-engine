@@ -32,12 +32,15 @@ from .conversion import (
     FitShrinkage,
     beta_parameters,
     conversion_posterior,
+    creator_multiplier,
+    creator_sigma,
     prior_mean_conversion,
     sample_fit,
     segment_multiplier,
     shrink_fits,
 )
 from .experience import ProductExperience, experience_adjusted, product_experience
+from .hours import creation_hours, hours_per_sale
 from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
 from .signals import purchasing_power_factor, resolve_reach
@@ -88,13 +91,14 @@ def lognormal_reach(centre, sigma, z: np.ndarray) -> np.ndarray:
 
 
 def meeting_capacity(constraints: Constraints, config: ModelConfig) -> int:
-    """Maximum calls in 30 days: hours per week x weeks x calls per hour.
+    """Maximum calls in 30 days: the hours budget over (session + prep) per booking.
 
     Zero if the creator said no to calls.
     """
     if not constraints.calls:
         return 0
-    return int(math.floor(constraints.hours_per_week * config.weeks_per_month * config.calls_per_hour))
+    per_booking = 1.0 / config.calls_per_hour + config.meeting_prep_hours
+    return int(math.floor(constraints.hours_per_week * config.weeks_per_month / per_booking + 1e-9))
 
 
 def resolve_price(product: CandidateProduct, config: ModelConfig) -> Tuple[float, str]:
@@ -138,6 +142,11 @@ class ProductSimulation:
     experience: Optional[ProductExperience] = None
     hours_budget: Optional[float] = None
     outreach_expected_sales: float = 0.0
+    outreach_scale: float = 1.0
+    post_sales_rate: Optional[np.ndarray] = None
+    creator_z: Optional[np.ndarray] = None
+    creator_sigma: float = 0.0
+    creator_weight_on_own_data: float = 0.0
     fan_chart: Dict[str, List[float]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
 
@@ -198,11 +207,16 @@ def simulate_product(
     config: ModelConfig = DEFAULT_CONFIG,
     seed: Optional[int] = None,
     run: str = SELECTION_RUN,
+    outreach_scale: float = 1.0,
 ) -> ProductSimulation:
     """Run the Monte Carlo for one candidate product.
 
     ``run`` names the random stream family. Two calls with the same seed and
     different ``run`` values are statistically independent.
+
+    ``outreach_scale`` multiplies the direct outreach sales for this product
+    (see ``outreach_scales``). 1.0, the flat rate, when the product is
+    simulated on its own.
     """
     seed = resolve_seed(seed)
     n = int(config.n_draws)
@@ -229,7 +243,7 @@ def simulate_product(
         purchasing_power_factor=purchasing_power_factor(profile.audience, config),
         warm_network_factor=warm_conversion_factor(profile, config),
     )
-    outreach = outreach_expected_sales(profile, config)
+    outreach = outreach_expected_sales(profile, config) * float(outreach_scale)
     fit_sd = shrinkage.sd_after
     reach_model = resolve_reach(profile.audience, config)
     centre, sigma = reach_model.centre, reach_model.sigma
@@ -248,6 +262,9 @@ def simulate_product(
     feasible = capacity is None or capacity > 0
 
     weights = day_weights(config)
+    sigma_h, creator_w = creator_sigma(profile.audience.followers, profile.past_sales, config)
+    creator_z = stream(seed, run, "creator").standard_normal(n)
+    creator_h = creator_multiplier(creator_z, sigma_h)
     if feasible:
         key = product.name.lower()
         # Beta(alpha, beta) built from two gammas on separate streams, and the
@@ -275,12 +292,15 @@ def simulate_product(
         conversion = gamma_a / (gamma_a + gamma_b)
         rng = stream(seed, run, "sales", key)
         # Sales from the promotion posts, plus the direct outreach channel
-        # (contacts messaged personally, see warm.py).
-        expected_sales = reach * conversion + outreach
+        # (contacts messaged personally, see warm.py), times the creator
+        # multiplier H. H is drawn on a stream keyed by the run only, not the
+        # product, so draw i is the same unknown creator for every product.
+        expected_sales = (reach * conversion + outreach) * creator_h
         # Chance of a first sale, with the Poisson step integrated exactly:
         # P(sales >= 1 | reach, conversion) = 1 - exp(-expected sales).
         # Less noisy than counting draws, and the capacity cap cannot change it.
         p_sale = float(1.0 - np.mean(np.exp(-expected_sales)))
+        post_sales_rate = reach * conversion
         daily = rng.poisson(expected_sales[:, None] * weights[None, :])
         cumulative = np.cumsum(daily, axis=1)
         uncapped_sales = cumulative[:, -1].copy()
@@ -290,10 +310,11 @@ def simulate_product(
         cumulative = np.zeros((n, config.fan_days), dtype=np.int64)
         uncapped_sales = np.zeros(n, dtype=np.int64)
         p_sale = 0.0
+        post_sales_rate = None
 
     sales = cumulative[:, -1].astype(float)
     revenue = sales * price
-    hours = config.build_hours[product.type] + config.hours_per_sale[product.type] * sales
+    hours = creation_hours(product, config) + hours_per_sale(product, config) * sales
 
     return ProductSimulation(
         product=product,
@@ -321,6 +342,11 @@ def simulate_product(
         experience=experience,
         hours_budget=float(profile.constraints.hours_per_week * config.weeks_per_month),
         outreach_expected_sales=outreach if feasible else 0.0,
+        outreach_scale=float(outreach_scale) if feasible else 0.0,
+        post_sales_rate=post_sales_rate,
+        creator_z=creator_z,
+        creator_sigma=sigma_h,
+        creator_weight_on_own_data=creator_w,
     )
 
 
@@ -402,7 +428,9 @@ def resimulate_winners(
     seed = resolve_seed(seed)
     winners = [sim for sim in ranked if sim.feasible][: max(int(config.resimulate_top_n), 0)]
     return {
-        sim.product.name: simulate_product(profile, sim.product, config, seed, run=CONFIRMATION_RUN)
+        sim.product.name: simulate_product(
+            profile, sim.product, config, seed, run=CONFIRMATION_RUN, outreach_scale=sim.outreach_scale
+        )
         for sim in winners
     }
 
@@ -412,7 +440,48 @@ def simulate_profile(
     config: ModelConfig = DEFAULT_CONFIG,
     seed: Optional[int] = None,
 ) -> List[ProductSimulation]:
-    """Simulate every candidate product, ordered by the configured ranking metric."""
+    """Simulate every candidate product, ordered by the configured ranking metric.
+
+    With a warm network, direct outreach is scaled per product: a first pass at
+    the flat outreach rate gives each product's conversion multiplier and
+    whether it fits the hours budget, ``outreach_scales`` turns those into
+    scales, and a second pass simulates with them.
+    """
     seed = resolve_seed(seed)
     sims = [simulate_product(profile, product, config, seed) for product in profile.candidates]
+    if any(sim.outreach_expected_sales > 0 for sim in sims):
+        scales = outreach_scales(sims, config)
+        sims = [
+            simulate_product(profile, sim.product, config, seed, outreach_scale=scales[sim.product.name])
+            for sim in sims
+        ]
     return rank_simulations(sims, config)
+
+
+def outreach_scales(sims: List[ProductSimulation], config: ModelConfig = DEFAULT_CONFIG) -> Dict[str, float]:
+    """Per-product scale on the direct outreach sales.
+
+    A contact messaged about a product buys it in proportion to how well that
+    product converts. Each feasible product's conversion multiplier (its
+    conversion rate over the base rate, as in the drivers table) is divided by
+    the average multiplier across the products that fit the hours budget, so
+    the average in-budget product keeps the flat rate (60 contacts x 2% in the
+    Marcus example). With no product in budget, or when the budget does not
+    bind, the average runs over all feasible products. Infeasible products get
+    0. ASSUMPTION: outreach sales scale one for one with the conversion
+    multiplier.
+    """
+    feasible = [sim for sim in sims if sim.feasible]
+    if not feasible:
+        return {sim.product.name: 0.0 for sim in sims}
+
+    def multiplier(sim: ProductSimulation) -> float:
+        return sim.posterior.mean / sim.posterior.base_conversion
+
+    pool = [sim for sim in feasible if sim.within_budget] if config.budget_binds else feasible
+    pool = pool or feasible
+    average = float(np.mean([multiplier(sim) for sim in pool]))
+    return {
+        sim.product.name: (multiplier(sim) / average if sim.feasible and average > 0 else 0.0)
+        for sim in sims
+    }

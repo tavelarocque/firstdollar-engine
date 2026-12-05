@@ -62,7 +62,7 @@ One entry per job, sport or long practice. Consecutive or overlapping entries wi
 | Field | Type | Status | Notes |
 |---|---|---|---|
 | `known_personally_share` | number 0 to 1 | **required** if present | Share of the launch's reach who know the creator personally. Conversion is multiplied by (1 - share) + share x 1.25 (warm buyers convert at 1.25x cold ones: extrapolated from Schmitt, Skiera and Van den Bulte 2011 and Trusov, Bucklin and Pauwels 2009). |
-| `reachable_contacts` | whole number | **required** if present | People the creator can message directly. Adds contacts x 2% expected sales per product (an assumption) as a separate direct outreach channel. |
+| `reachable_contacts` | whole number | **required** if present | People the creator can message directly. Adds contacts x 2% expected sales for the average in-budget product (an assumption) as a separate direct outreach channel, scaled per product by its conversion multiplier over the in-budget average. |
 | `source` | string | optional | Default `interview`. |
 | `notes` | string | display | Who the contacts are. |
 
@@ -88,7 +88,7 @@ This is the hook for the future vouch/trust feature.
 
 | Field | Type | Status | Used for |
 |---|---|---|---|
-| `hours_per_week` | number, 0 or more | **required** | Meeting capacity (hours x 4 weeks x 1 call per hour) and the 30-day time budget. |
+| `hours_per_week` | number, 0 or more | **required** | The 30-day time budget (hours x 4 weeks) and meeting capacity (that budget over 1.5 h per booking: a 1 h call plus 0.5 h prep). |
 | `calls` | boolean | **required** | If false, meeting products are marked not feasible. |
 | `income_target` | number (dollars per month) | optional | Each ticket reports the chance of reaching it. |
 
@@ -195,6 +195,9 @@ Leave as `null` (or all fields null) if the creator has never sold anything. `{"
 | `fit_score` | number 0 to 1, or object, or list | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. Three accepted forms, see below. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |
 | `topic` | string | display | What the product is about. |
+| `download_kind` | `guide` or `template` | optional | Downloads only. A guide (about 5,000 words) takes 12 creation hours, a template or checklist 5. Default `guide`. |
+| `sessions` | number, above 0 | optional | Webinars only. 8 creation hours per session. Default 1. |
+| `video_hours` | number, above 0 | optional | Courses only. Finished hours of video, at 40 creation hours each. Default 1. |
 | `experience_relevance` | list | optional | How relevant each experience entry is to this product. Each item: `experience` (an entry's `title`), `level` (`same` 1.0, `adjacent` 0.6 or `unrelated` 0.2) and `reason` (one line). An entry with no judgement counts as `unrelated`, with a warning. |
 
 ### fit_score forms
@@ -232,6 +235,8 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `conversion_basis`, `conversion_note` | `prior_only` when there is no sales history, with a note that says conversion is prior-only until the first launch. Otherwise `prior_and_own_sales`. |
 | `signals` | Read from the creator's own platform data, see below. |
 | `warm_network` | `known_personally_share`, `reachable_contacts`, `source`, `applied`, `conversion_multiplier`, `warm_conversion_multiplier`, `outreach_purchase_rate`, `outreach_expected_sales_per_product`, `note`. Null without a warm network. |
+| `creator_heterogeneity` | `applied`, `sigma_h` (the spread used, after own-data narrowing), `sigma_h_central` (1.6), `sigma_h_range` ([1.2, 2.0]), `weight_on_own_data` (w), `note`. |
+| `stability` | Rank stability check, or null when switched off. `runs`, `seed`, `draws_per_product`, `base_ranking` (the check's own ranking at the base settings), `matches_engine_ranking`, `base_top`, `p_top_unchanged`, `mean_kendall_tau` (full ranking, infeasible products included), `top_share` (how often each product came first), `most_flipping_parameter` (null when no single parameter flips #1), `one_at_a_time` (per parameter: `base`, `range`, `flip_share`, `new_top`), `perturbations`, `note`. |
 | `fit_spread` | Standard deviation of fit scores across products as `judged`, `after_experience` and `after_shrinkage`, with `threshold` (0.05). `warning` is set when the final spread is below it: "Judged fit scores are too uncertain to separate products much; ranking is driven mainly by format, price, segment and budget." `experience_warning` is set when the experience step itself flattened the products (`collapsed`). |
 | `model_warnings` | Warnings about the run itself (the fit spread ones). They are also in `warnings`. |
 | `factors`, `sources`, `missing_fields` | `factors` and `sources` as given in the profile; `missing_fields` lists the paths marked `"missing"`. |
@@ -259,6 +264,8 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `revenue` | `mean`, `median`, `p10`, `p90`, `std` of 30-day revenue in dollars. |
 | `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. The chance of a sale integrates the Poisson step exactly, so it is steadier than counting draws. |
 | `outreach_expected_sales` | Expected sales from direct outreach to the warm network's contacts, included in the revenue figures. 0 without a warm network or for an infeasible product. |
+| `outreach_scale` | This product's conversion multiplier over the average across in-budget products; outreach sales are the flat figure times this. 0 for an infeasible product. |
+| `hours` | The creation hours behind `creator_hours`: `parts` (each with `part`, `hours`, `ai_cut`, `hours_after_ai`), `creation_hours`, `hours_per_sale`, `ai_assisted`. |
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget`, `budget_flag` | Time cost. `budget_flag` is `"over budget: needs X hrs, you have Y"` for a product whose hours exceed the 30-day budget, else null. |
 | `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |

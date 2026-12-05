@@ -4,6 +4,12 @@ Simulates a population of synthetic creators in each follower tier, runs the
 same reach x conversion x price draw the product simulation uses, and compares
 mean monthly revenue with Stan's published tier means.
 
+Each creator's sales are taken in expectation over the launch noise (Poisson)
+and the creator multiplier H (Gauss-Hermite quadrature), not sampled: with H
+at sigma 1.6 a sampled mean wanders by 10% or more between seeds, which would
+swamp the check. Calls are capped at the creator's capacity, so for them the
+expectation is E[min(N, capacity)].
+
 What this proves: the wiring is consistent, and the ASSUMPTION defaults in
 priors.py (the reach curve, product mix, elasticity, capacity) add up
 to Stan's four numbers. What it does not prove: that the model predicts any
@@ -21,6 +27,8 @@ import numpy as np
 from . import priors
 from .conversion import (
     base_conversion,
+    capped_poisson_mean,
+    creator_quadrature,
     prior_mean_conversion,
     sample_fit,
     segment_multiplier,
@@ -76,18 +84,29 @@ def simulate_population(
     )
     pseudo_sales = config.prior_pseudo_sales
     conversion = rng.beta(pseudo_sales, pseudo_sales / p0 - pseudo_sales)
-    sales = rng.poisson(reach * conversion).astype(float)
+    rate = reach * conversion
+
+    # Creator heterogeneity: a mean-one multiplier H per synthetic creator
+    # (none has a sales history, so the full sigma_H applies), averaged out
+    # by quadrature together with the Poisson launch noise.
+    sigma_h = float(config.creator_sigma_h) if config.creator_heterogeneity else 0.0
+    h, w = creator_quadrature(sigma_h)
+    mu = rate[:, None] * h[None, :]
+    p_sale = ((1.0 - np.exp(-mu)) * w).sum(axis=1)
 
     hours = rng.uniform(*config.calibration_hours_range, size=n)
-    capacity = np.floor(hours * config.weeks_per_month * config.calls_per_hour)
+    capacity = np.floor(hours * config.weeks_per_month / (1.0 / config.calls_per_hour + config.meeting_prep_hours) + 1e-9)
     is_meeting = np.array([t == "meeting" for t in types])[type_index]
-    sales = np.where(is_meeting, np.minimum(sales, capacity), sales)
+    sales = rate.copy()
+    if is_meeting.any():
+        sales[is_meeting] = (capped_poisson_mean(mu[is_meeting], capacity[is_meeting][:, None]) * w).sum(axis=1)
 
     return {
         "followers": followers,
         "reach": reach,
         "price": price,
         "sales": sales,
+        "p_sale": p_sale,
         "revenue": sales * price,
     }
 
@@ -117,7 +136,7 @@ def calibrate(
                 mean_reach=float(population["reach"].mean()),
                 mean_sales=float(population["sales"].mean()),
                 avg_per_sale=float(population["revenue"].sum() / total_sales) if total_sales else 0.0,
-                share_with_a_sale=float(np.mean(population["sales"] >= 1)),
+                share_with_a_sale=float(np.mean(population["p_sale"])),
             )
         )
     return rows
