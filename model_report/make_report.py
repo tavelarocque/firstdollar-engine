@@ -3314,7 +3314,9 @@ table.drivers{width:100%;border-collapse:collapse}
 
 /* Screens: one per stop of the walkthrough */
 .screen+.screen{margin-top:0}
-html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-type:y proximity}
+/* The root never drops under 24px in present mode, so the smallest text (.6rem) stays at 14px or more
+   on any laptop or projector; a screen that no longer fits scrolls instead of shrinking its type. */
+html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scroll-snap-type:y proximity}
 .present body{padding-top:0;padding-bottom:0}
 .present .screen{min-height:100vh;padding:1.1rem 0 1.3rem;scroll-snap-align:start}
 .present .screen>.block:first-child{margin-top:0}
@@ -3400,6 +3402,29 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .surf-svg{max-height:41rem}
 .present .heat-svg{max-height:40rem}
 
+/* Present mode under 1800px wide: the 24px root floor holds the HTML text, and the charts go to one
+   column so their SVG labels are drawn at least as large as on a 1920 screen. Screens may scroll. */
+@media (max-width:1799px){
+  .present .charts{grid-template-columns:minmax(0,1fr)}
+  .present .charts>.fan{max-width:46rem}
+  .present .asset-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important}
+  .present .asset-grid>.card:first-child{grid-column:1 / -1}
+  .present .post-svg{max-width:36rem}
+  .present .surf-wrap{grid-template-columns:minmax(0,1fr)}
+  .present .tickets .c-san{display:none}
+  .present .tickets .c-prod{min-width:9em}
+  .present .tickets th,.present .tickets td{padding-left:.4rem;padding-right:.4rem}
+  .present .tickets .meter{width:4.5rem}
+  .present .tickets .chan-bar{width:4rem}
+  .present .tickets .range{min-width:4.5rem}
+  .present .tickets .c-risk{min-width:7.5em;width:auto}
+  .present .surf-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.6rem 2.4rem;align-items:start}
+  .present .surf-side .tile+.tile,.present .surf-legend,.present .surf-read,.present .surf-notes{margin-top:0}
+  .present .drivers th,.present .drivers td{padding-left:.45rem;padding-right:.45rem}
+  .present .drivers .d-bar{width:10%;min-width:6rem}
+  .present .drivers td.d-why{min-width:9rem}
+  .present .drivers tr.wf-final td.d-why{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:minmax(0,1fr) !important}
   .charts,.charts-3{grid-template-columns:minmax(0,1fr)}

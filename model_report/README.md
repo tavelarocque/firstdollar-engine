@@ -83,7 +83,7 @@ A quant research report: system sans for labels, a monospace stack with tabular 
 - **Marks.** 2px lines, thin bars with 4px rounded data ends standing on the baseline, a 2px surface-coloured gap between adjacent bars and segments, markers at least 8px across, no gradients or shadows. Gridlines and axes are thin and low-contrast, with few ticks and units in the axis titles. No chart has a border, and no chart has two y-axes.
 - **Labels.** Text is always in the text colours, never in a series colour. Charts with two or more series have a legend; the fan charts are also labelled at their right edge, and the launch chart labels only its peak day and the cart-close day.
 - **Fan bands.** On light, the p10 to p90 band is pale blue and the median a 2px blue line. On dark, the band is a clearly visible mid blue (`#3a6aa3`), the inner p25 to p75 band a darker step of the same hue (`#24538a`), and the median a 2px light line (`#cce3fd`) that stands out from both band and background.
-- **Projector type.** In presentation mode no text is under 14 px at 1920 by 1080, chart labels included (SVG text is sized for the scale each chart is drawn at). Where something would not fit at that size, secondary text is shortened or dropped rather than shrunk.
+- **Projector type.** In presentation mode no text is under 14 px at any window width, chart labels included (SVG text is sized for the scale each chart is drawn at). The root size never drops under 24 px, so the smallest text (0.6 rem) is at least 14.4 px. Where something would not fit at that size, secondary text is shortened or dropped, or the screen scrolls, rather than the type shrinking.
 - **Hover.** The fan charts have a crosshair and a tooltip. Bars, table cells, waterfall rows, heatmap cells and launch days each have their own tooltip, on a hit area larger than the mark. The "values as a table" toggles stay.
 
 ## What is on the page
@@ -141,7 +141,7 @@ Every piece below is drawn only when its data is in the input. A missing piece l
 
 ## Presentation mode
 
-`--present` is for the stage. The projector target is 1920 by 1080, browser in full screen.
+`--present` is for the stage. The projector target is 1920 by 1080, browser in full screen, but a laptop mirrored to a projector (1440 by 900, 1280 by 800) works too: type keeps its 14 px floor and a screen that no longer fits scrolls.
 
 - Larger base type.
 - One section per screen, in walkthrough order. Each screen fills the window and the page snaps to it:
@@ -153,8 +153,11 @@ Every piece below is drawn only when its data is in the input. A missing piece l
   6. Fan charts.
 - Press `1` to `6` (as many as there are screens) to jump to a screen, `n` for the next one and `p` for the previous one.
 - Secondary detail is hidden so each screen fits: the occupation line, the stats strip under the header, the median column and the format column of the ticket table (the format becomes a tag under the product name), the factor range text, the detail text of the calibration badge, the source lines and the engine's reach note on the audience cards, the thesis lines and the "values as a table" toggles. The sales per 1,000 views unit is dropped from the check line (it stays on the rate tiles and the column header), the launch chart sits beside its title, and waterfall steps that leave the rate unchanged shrink to one small row. Nothing is removed from the normal page.
+- Under 1800 px wide (a laptop) the root size stays at 24 px and the layout changes instead of the type: the two fan charts stack in one column (at most 46 rem wide), the post chart takes the full width (at most 36 rem), the 3D view and heatmap take the full width with their side panel below, the sales per 1,000 views column of the ticket table is hidden and the table and waterfall get tighter padding and shorter bars. Waterfall reasons stay on one line with an ellipsis; click a row to read the whole reason.
 
 The screens were checked at 1920 by 1080, in both themes, with the Marcus profile (6 products in three groups, 11 waterfall steps, 8 factors, plus the stability line, the launch chart, the sales per 1,000 views column and the surface). Content ends at about 944 px on the tear sheet, 1007 on the factor sheet, 1045 on the tickets, 1014 on why this product, 906 on price and reach (968 with the heatmap view) and 998 on the fan charts. A profile with 10 products fits the tickets screen with `--top 6` (1026 px). The zero-audience and tiny-account profiles end at 1006 px or less on every screen. A profile with many more products, or much longer names, can push a screen past one window; the page then simply scrolls.
+
+On a laptop the same screens are taller than the window and scroll. At 1440 by 900, Marcus ends at about 1567 px on the tear sheet, 990 on the factor sheet, 1000 on the tickets, 1054 on why this product, 1201 on price and reach and 1813 on the fan charts; zero audience at 1132, 834, 1047, 1201 and 1813. At 1280 by 800, Marcus ends at 1567, 1160, 1145, 1055, 1132 and 1813; zero audience at 1132, 864, 1048, 1132 and 1813. Nothing overflows sideways at either width.
 
 ## Where each piece comes from
 
