@@ -79,7 +79,7 @@ STAN_UNITS_SOLD_2025: Dict[str, float] = {
     "membership": 236_000.0,
 }
 
-# Accepted spellings for product types coming out of the interview.
+# SETTING: accepted spellings for product types coming out of the interview.
 PRODUCT_TYPE_ALIASES: Dict[str, str] = {
     "digital download": "download",
     "digital_download": "download",
@@ -175,7 +175,7 @@ REACH_SOURCE: str = "auto"
 # numbers. Below this a log-sd estimate is too noisy to trust.
 MIN_POSTS_FOR_REACH_FIT: int = 10
 
-# Posts left out of the reach fit: sponsored posts (paid distribution is not
+# SETTING: posts left out of the reach fit: sponsored posts (paid distribution is not
 # organic reach) and posts carrying one of these tags. "immature" marks a post
 # too young for its view count to have settled.
 POST_TAGS_EXCLUDED_FROM_REACH: Tuple[str, ...] = ("immature",)
@@ -406,7 +406,7 @@ PURCHASING_POWER_DEFAULT_TIER: str = "mid"
 # are mostly tier 1, so any other mix can only lower conversion.
 PURCHASING_POWER_REFERENCE: float = 1.0
 
-# Which multipliers are inside the stack clip. Price is not in the stack: it
+# ASSUMPTION: which multipliers are inside the stack clip. Price is not in the stack: it
 # has its own clip (PRICE_MULTIPLIER_CLIP above). Add "price" here to put it
 # under the stack clip as well.
 CLIPPED_MULTIPLIERS: Tuple[str, ...] = ("fit", "format", "segment", "purchasing_power", "warm_network")
@@ -479,7 +479,8 @@ EXPERIENCE: bool = True
 # product for now and stored in the profile with a one-line reason.
 EXPERIENCE_RELEVANCE: Dict[str, float] = {"same": 1.0, "adjacent": 0.6, "unrelated": 0.2}
 
-# Relevance used when the profile gives no judgement for an entry and product.
+# ASSUMPTION: relevance used when the profile gives no judgement for an entry
+# and product.
 EXPERIENCE_RELEVANCE_DEFAULT: str = "unrelated"
 
 # S, seniority = base + step x (job_zone - 1). ASSUMPTION, anchored to the
@@ -737,11 +738,13 @@ AI_WRITING_SHARE: Dict[str, float] = {
 # LAUNCH TIMELINE AND SANITY BAND
 # ---------------------------------------------------------------------------
 
+# SETTING: length of the launch timeline in days.
+LAUNCH_DAYS: int = 7
+
 # Each ticket's expected sales split over a 7-day launch, front-loaded.
 # SOURCED: about 40% on day 1 (Stan's Ellie case study 2026, about 42% on day 1;
 # Nathan Barry 2013). EXTRAPOLATED: about 65% by day 3. ASSUMPTION: how the
 # rest spreads over days 2 to 7.
-LAUNCH_DAYS: int = 7
 LAUNCH_DAY_SHARES: Tuple[float, ...] = (0.40, 0.15, 0.10, 0.10, 0.09, 0.08, 0.08)
 
 # SETTING: cart close on the last day (off by default; --cart-close turns it on).
