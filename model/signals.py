@@ -103,6 +103,14 @@ def resolve_reach(audience: Audience, config: ModelConfig = DEFAULT_CONFIG) -> R
     source = config.reach_source
     campaign = config.planned_promotions * config.overlap_discount
     low, high = config.reach_sigma_bounds
+    if audience.followers <= 0 and audience.avg_views_per_post <= 0 and not reach_posts(audience, config):
+        return ReachModel(
+            source="none",
+            centre=0.0,
+            sigma=float(min(max(config.reach_sigma_fallback, low), high)),
+            note="No audience: 0 followers and no post views, so there are no promo impressions. "
+            "Every sale has to come from the warm network (people messaged directly).",
+        )
     if source == "tier":
         return ReachModel(
             source="tier",

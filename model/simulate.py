@@ -84,10 +84,17 @@ def reach_centre(audience: Audience, config: ModelConfig) -> float:
 
 
 def lognormal_reach(centre, sigma, z: np.ndarray) -> np.ndarray:
-    """Reach draws with mean ``centre`` from standard normal draws ``z``."""
+    """Reach draws with mean ``centre`` from standard normal draws ``z``.
+
+    A centre of 0 (no audience) gives exactly 0 reach in every draw.
+    """
     centre = np.asarray(centre, dtype=float)
     sigma = np.asarray(sigma, dtype=float)
-    return np.exp(np.log(centre) - 0.5 * sigma**2 + sigma * z)
+    z = np.asarray(z, dtype=float)
+    if np.all(centre <= 0):
+        return np.zeros(np.broadcast(centre, sigma, z).shape)
+    safe = np.where(centre > 0, centre, 1.0)
+    return np.where(centre > 0, np.exp(np.log(safe) - 0.5 * sigma**2 + sigma * z), 0.0)
 
 
 def meeting_capacity(constraints: Constraints, config: ModelConfig) -> int:
@@ -147,6 +154,8 @@ class ProductSimulation:
     creator_z: Optional[np.ndarray] = None
     creator_sigma: float = 0.0
     creator_weight_on_own_data: float = 0.0
+    social_expected_sales: float = 0.0
+    warm_expected_sales: float = 0.0
     fan_chart: Dict[str, List[float]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
 
@@ -301,6 +310,9 @@ def simulate_product(
         # Less noisy than counting draws, and the capacity cap cannot change it.
         p_sale = float(1.0 - np.mean(np.exp(-expected_sales)))
         post_sales_rate = reach * conversion
+        # The two channels before any capacity cap: posts and direct outreach.
+        social_expected = float(np.mean(post_sales_rate * creator_h))
+        warm_expected = float(outreach * np.mean(creator_h))
         daily = rng.poisson(expected_sales[:, None] * weights[None, :])
         cumulative = np.cumsum(daily, axis=1)
         uncapped_sales = cumulative[:, -1].copy()
@@ -311,6 +323,7 @@ def simulate_product(
         uncapped_sales = np.zeros(n, dtype=np.int64)
         p_sale = 0.0
         post_sales_rate = None
+        social_expected = warm_expected = 0.0
 
     sales = cumulative[:, -1].astype(float)
     revenue = sales * price
@@ -347,6 +360,8 @@ def simulate_product(
         creator_z=creator_z,
         creator_sigma=sigma_h,
         creator_weight_on_own_data=creator_w,
+        social_expected_sales=social_expected,
+        warm_expected_sales=warm_expected,
     )
 
 

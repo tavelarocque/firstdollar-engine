@@ -159,4 +159,5 @@ def test_posterior_reports_the_interpolated_ingredients():
     assert post.base_conversion == pytest.approx(
         post.revenue_anchor / 67.0 / post.typical_reach * post.conversion_adjustment
     )
-    assert 0.627 < post.conversion_adjustment < 0.768
+    low, high = sorted(DEFAULT_CONFIG.tier_conversion_adjustment[t] for t in ("under_1k", "1k_10k"))
+    assert low < post.conversion_adjustment < high

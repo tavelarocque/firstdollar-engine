@@ -224,6 +224,15 @@ SEGMENT_SHARE_FLOOR: float = 0.1
 # SETTING: switch for the interpolation between tier midpoints (on by default).
 INTERPOLATE_TIERS: bool = True
 
+# ASSUMPTION: below the first tier midpoint (10^2.5, about 316 followers) the
+# base conversion rate per promo impression is held at its value there. The
+# Under 1K revenue figure is one average for the whole tier; holding the
+# revenue flat while the typical reach keeps shrinking would push the rate per
+# impression up without limit (about 3.6x at 50 followers, 58x at 1). With the
+# rate held, revenue from the posts falls with reach instead, and an account
+# with no followers gets no promo impressions at all (see the reach curve).
+CONVERSION_MIN_FOLLOWERS: float = 10 ** 2.5
+
 # The conversion prior at the $67 anchor, per viewer of the promotion posts:
 #     (Stan monthly revenue / 67) / typical monthly reach x adjustment
 # Typical monthly reach comes from the curve in the REACH section.
@@ -235,13 +244,16 @@ INTERPOLATE_TIERS: bool = True
 # spread). Tuned with ``python -m model calibrate --suggest``; re-tune whenever
 # a calibration assumption changes. Last re-tuned for creator heterogeneity:
 # H has mean 1, but calls are capped at the creator's capacity, which clips
-# the high-H creators, so tiers with more sales needed 1% to 9% more; and
-# again for the 0.5 h prep per call, which lowers call capacity.
+# the high-H creators, so tiers with more sales needed 1% to 9% more; again
+# for the 0.5 h prep per call, which lowers call capacity; and again when the
+# rate per impression was held flat below 316 followers
+# (CONVERSION_MIN_FOLLOWERS): the smallest synthetic creators lost the inflated
+# rate, so Under 1K needed about 19% more (0.641 to 0.765).
 TIER_CONVERSION_ADJUSTMENT: Dict[str, float] = {
-    "under_1k": 0.641,
-    "1k_10k": 0.814,
-    "10k_100k": 0.809,
-    "100k_plus": 0.966,
+    "under_1k": 0.765,
+    "1k_10k": 0.797,
+    "10k_100k": 0.811,
+    "100k_plus": 0.965,
 }
 
 
@@ -639,8 +651,21 @@ WARM_NETWORK: bool = True
 WARM_CONVERSION_MULTIPLIER: float = 1.25
 
 # ASSUMPTION: share of directly messaged contacts who buy within the launch
-# window (response times purchase). No source yet.
+# window (response times purchase). No source yet. For a creator with no
+# audience every sale comes through this rate, so it is the key assumption
+# there: the report flags it and shows the chance of a first sale at both ends
+# of the range below.
 OUTREACH_PURCHASE_RATE: float = 0.02
+
+# ASSUMPTION: the sensitivity range of the outreach rate, 0.5% to 10%. Wide on
+# purpose: there is no source. The rank stability check draws it log-uniformly
+# over this range (centred near 2.2%, the geometric mean), because a uniform
+# draw over 0.5% to 10% would put most runs far above the 2% centre.
+OUTREACH_PURCHASE_RATE_RANGE: Tuple[float, float] = (0.005, 0.10)
+
+# ASSUMPTION: the outreach rate is flagged as the key assumption when direct
+# outreach carries at least this share of the top product's expected sales.
+OUTREACH_KEY_ASSUMPTION_SHARE: float = 0.5
 
 # ---------------------------------------------------------------------------
 # AUDIENCE SIGNALS (reported next to the tickets, not used in the ranking)
@@ -968,6 +993,7 @@ class ModelConfig:
         default_factory=lambda: dict(TIER_LOG10_MIDPOINTS)
     )
     interpolate_tiers: bool = INTERPOLATE_TIERS
+    conversion_min_followers: float = CONVERSION_MIN_FOLLOWERS
     price_elasticity: float = PRICE_ELASTICITY
     price_multiplier_clip: Tuple[float, float] = PRICE_MULTIPLIER_CLIP
     format_conversion_multiplier: Dict[str, float] = field(
@@ -987,6 +1013,8 @@ class ModelConfig:
     warm_network: bool = WARM_NETWORK
     warm_conversion_multiplier: float = WARM_CONVERSION_MULTIPLIER
     outreach_purchase_rate: float = OUTREACH_PURCHASE_RATE
+    outreach_purchase_rate_range: Tuple[float, float] = OUTREACH_PURCHASE_RATE_RANGE
+    outreach_key_assumption_share: float = OUTREACH_KEY_ASSUMPTION_SHARE
     purchasing_power_weights: Dict[str, float] = field(
         default_factory=lambda: dict(PURCHASING_POWER_WEIGHTS)
     )

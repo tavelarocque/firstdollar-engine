@@ -41,7 +41,7 @@ from .experience import experience_fit_after
 from .hours import creation_hours, hours_per_sale
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .profile import Profile
-from .simulate import ProductSimulation, rank_simulations, stream
+from .simulate import ProductSimulation, rank_simulations, simulate_product, stream
 from .warm import outreach_expected_sales
 
 # Experience parameters perturbed by a uniform factor: (config field, key in a
@@ -117,7 +117,6 @@ class _Evaluator:
         self.profile = profile
         self.config = config
         self.sims = sims
-        self.flat_outreach = outreach_expected_sales(profile, config)
         m = max(1, int(config.stability_draws))
         self.post_rate = {
             s.product.name: s.post_sales_rate[:m] for s in sims if s.feasible and s.post_sales_rate is not None
@@ -226,13 +225,14 @@ class _Evaluator:
             impressions = float(config.overlap_discount) / float(self.config.overlap_discount)
         ratio = {n: impressions * means[n] / sims[n].posterior.mean for n in names}
         h = self.creator_h(config)
+        flat_outreach = outreach_expected_sales(self.profile, config)
         scales = {n: 1.0 for n in names}
-        if self.flat_outreach > 0 and names:
+        if flat_outreach > 0 and names:
             # As in the main run: a pass at the flat rate decides who fits the
             # budget, then outreach follows each product's conversion multiplier.
             fits = [
                 n for n in names
-                if self._figures(sims[n], ratio[n], self.flat_outreach, config, h, False)[4] <= budget + 1e-9
+                if self._figures(sims[n], ratio[n], flat_outreach, config, h, False)[4] <= budget + 1e-9
             ]
             pool = (fits if config.budget_binds else names) or names
             multiplier = {n: means[n] / sims[n].posterior.base_conversion for n in names}
@@ -245,7 +245,7 @@ class _Evaluator:
                 ranked.append(_Ranked(sim.product, False, True, 0.0, 0.0, 0.0, 0.0))
                 continue
             p_sale, ev, per_hour, sharpe, hours = self._figures(
-                sim, ratio[name], self.flat_outreach * scales[name], config, h, True
+                sim, ratio[name], flat_outreach * scales[name], config, h, True
             )
             ranked.append(_Ranked(sim.product, True, hours <= budget + 1e-9, p_sale, ev, per_hour, sharpe))
         return [r.product.name for r in rank_simulations(ranked, config)]  # type: ignore[arg-type]
@@ -281,7 +281,21 @@ def ranged_parameters(profile: Profile, config: ModelConfig) -> List[Tuple[Param
         out.append((("community_weekly_hours", None), tuple(map(float, config.community_weekly_hours_range))))
     if config.ai_assisted:
         out.append((("ai_writing_cut", None), tuple(map(float, config.ai_writing_cut_range))))
+    if outreach_expected_sales(profile, config) > 0:
+        out.append((("outreach_purchase_rate", None), tuple(map(float, config.outreach_purchase_rate_range))))
     return out  # type: ignore[return-value]
+
+
+# Ranged parameters drawn log-uniformly (equal odds per factor of change)
+# rather than uniformly: their ranges span more than a factor of 10.
+LOG_RANGED: Tuple[str, ...] = ("outreach_purchase_rate",)
+
+
+def _ranged_points(parameter: Parameter, low: float, high: float, u: np.ndarray) -> np.ndarray:
+    """Map uniform numbers in [0, 1] onto a ranged parameter's range."""
+    if parameter[0] in LOG_RANGED and low > 0:
+        return np.exp(np.log(low) + (np.log(high) - np.log(low)) * u)
+    return low + (high - low) * u
 
 
 def kendall_tau(a: Sequence[str], b: Sequence[str]) -> float:
@@ -330,7 +344,13 @@ def rank_stability(
     ranged = ranged_parameters(profile, config)
     ranged_params: List[Parameter] = [parameter for parameter, _ in ranged]
     ranged_draws = np.array(
-        [[rng.uniform(low, high) for _, (low, high) in ranged] for _ in range(runs)]
+        [
+            [
+                float(_ranged_points(parameter, low, high, np.array(rng.uniform(0.0, 1.0))))
+                for parameter, (low, high) in ranged
+            ]
+            for _ in range(runs)
+        ]
     ).reshape(runs, len(ranged))
 
     top_counts: Dict[str, int] = {}
@@ -356,7 +376,7 @@ def rank_stability(
             points = scalar_base[j] * (1.0 - spread + 2.0 * spread * quantiles)
         else:
             low, high = ranged[k - len(loading_params) - len(scalar_params)][1]
-            points = low + (high - low) * quantiles
+            points = _ranged_points(parameter, low, high, quantiles)
         new_tops: Dict[str, int] = {}
         for value in points:
             top = evaluator.ranking(with_values(config, {parameter: value}))[0]
@@ -398,4 +418,58 @@ def rank_stability(
         "rescaled; Kendall tau covers the full ranking, infeasible products included. One-at-a-time: each "
         "parameter moved alone over %d quantiles of its own perturbation range. ASSUMPTION: the "
         "perturbation sizes are our own choices." % grid,
+    }
+
+
+def outreach_sensitivity(
+    profile: Profile,
+    top: ProductSimulation,
+    config: ModelConfig = DEFAULT_CONFIG,
+    seed: int = 0,
+    run: str = "selection",
+) -> Optional[Dict[str, Any]]:
+    """How the top product's chance of a first sale moves with the outreach rate.
+
+    Re-simulates the top product (same seed and stream as its ticket) at the
+    low end, the centre and the high end of ``outreach_purchase_rate_range``.
+    Flagged as the key assumption when direct outreach carries at least
+    ``outreach_key_assumption_share`` of its expected sales. None when there
+    is no outreach channel or the top product is infeasible.
+    """
+    if not top.feasible or outreach_expected_sales(profile, config) <= 0:
+        return None
+    low, high = (float(v) for v in config.outreach_purchase_rate_range)
+    rates = {"low": low, "base": float(config.outreach_purchase_rate), "high": high}
+    figures = {}
+    for key, rate in rates.items():
+        sim = simulate_product(
+            profile, top.product, replace(config, outreach_purchase_rate=rate), seed,
+            run=run, outreach_scale=top.outreach_scale,
+        )
+        figures[key] = (sim.p_sale, sim.expected_revenue)
+    total = top.social_expected_sales + top.warm_expected_sales
+    warm_share = top.warm_expected_sales / total if total > 0 else 0.0
+    flagged = warm_share >= float(config.outreach_key_assumption_share)
+    p_low, p_base, p_high = (figures[k][0] for k in ("low", "base", "high"))
+    return {
+        "parameter": "outreach_purchase_rate",
+        "base": rates["base"],
+        "range": [low, high],
+        "product": top.product.name,
+        "warm_share_of_expected_sales": round(warm_share, 4),
+        "flagged": flagged,
+        "p_sale": {k: round(v[0], 4) for k, v in figures.items()},
+        "expected_revenue": {k: round(v[1], 2) for k, v in figures.items()},
+        "p_sale_swing_points": round(100 * (p_high - p_low), 1),
+        "note": (
+            "KEY ASSUMPTION: %.0f%% of %s's expected sales come from direct outreach, so the outreach rate "
+            "(%g%%, an assumption with no source) drives the result. Over %g%% to %g%% its chance of a first "
+            "sale moves from %.0f%% to %.0f%% (%.0f%% at the centre)."
+            % (100 * warm_share, top.product.name, 100 * rates["base"], 100 * low, 100 * high,
+               100 * p_low, 100 * p_high, 100 * p_base)
+            if flagged
+            else "Direct outreach is %.0f%% of %s's expected sales; over %g%% to %g%% its chance of a first "
+            "sale moves from %.0f%% to %.0f%%."
+            % (100 * warm_share, top.product.name, 100 * low, 100 * high, 100 * p_low, 100 * p_high)
+        ),
     }

@@ -1,0 +1,160 @@
+{
+  "schema_version": 2,
+  "fictional": true,
+  "note": "Fictional demo persona with no audience. Every sale has to come from people she already knows. Numbers are invented.",
+  "as_of": "2026-12-05",
+  "creator": {
+    "handle": null,
+    "name": "Dana Okafor (fictional)",
+    "occupation": "Bookkeeper at a small accounting firm",
+    "bio": "Does the books for a dozen small businesses and helps friends with their freelance taxes. No social media following."
+  },
+  "interview": {
+    "life_story": "Started in accounts payable at 22, took the bookkeeping certificate at night, and has kept small-business books for nine years.",
+    "work": "Bookkeeper at a five-person firm. Clients are trades, cafes and freelancers.",
+    "skills": "I can set up the books for a freelancer in an afternoon and get their first tax year right."
+  },
+  "experience": [
+    {
+      "title": "Bookkeeper, small-business clients",
+      "topic": "bookkeeping",
+      "start_year": 2017,
+      "end_year": null,
+      "job_zone": 3,
+      "verification": "claimed",
+      "outcomes": [
+        {
+          "text": "small-business clients kept",
+          "count": 12
+        }
+      ],
+      "notes": "Fictional."
+    }
+  ],
+  "warm_network": {
+    "known_personally_share": 1.0,
+    "reachable_contacts": 40,
+    "source": "interview",
+    "notes": "Friends, former colleagues and freelancer clients she could message directly."
+  },
+  "skills": [
+    {
+      "name": "Bookkeeping for freelancers and small businesses",
+      "proficiency": null,
+      "evidence_quote": "I can set up the books for a freelancer in an afternoon and get their first tax year right."
+    }
+  ],
+  "interests": [
+    "Bookkeeping",
+    "Freelancer taxes"
+  ],
+  "existing_products": [],
+  "constraints": {
+    "hours_per_week": 5,
+    "calls": true,
+    "income_target": null
+  },
+  "audience": {
+    "platform": "instagram",
+    "followers": 0,
+    "avg_views_per_post": null,
+    "std_views_per_post": null,
+    "posts_last_90_days": 0,
+    "engagement_rate": null,
+    "email_list_size": 0,
+    "segments": [],
+    "posts": []
+  },
+  "past_sales": {
+    "count": 0,
+    "viewers": 0,
+    "avg_price": null
+  },
+  "candidate_products": [
+    {
+      "name": "Freelancer Bookkeeping Template",
+      "type": "download",
+      "download_kind": "template",
+      "price": 19,
+      "target_segment": "all",
+      "thesis": "The spreadsheet she sets up for every freelancer client: income, expenses and the tax set-aside.",
+      "fit_score": {
+        "mean": 0.8,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Bookkeeper, small-business clients",
+          "level": "same",
+          "reason": "It is the spreadsheet she sets up for her own freelancer clients."
+        }
+      ]
+    },
+    {
+      "name": "First Tax Year as a Freelancer",
+      "type": "download",
+      "download_kind": "guide",
+      "price": 39,
+      "target_segment": "all",
+      "thesis": "A guide to the first freelance tax year: what to track, what to set aside, what to claim.",
+      "fit_score": {
+        "mean": 0.75,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Bookkeeper, small-business clients",
+          "level": "same",
+          "reason": "She does first-year freelance books and taxes for clients and friends."
+        }
+      ]
+    },
+    {
+      "name": "Books in a Weekend",
+      "type": "course",
+      "price": 99,
+      "video_hours": 1,
+      "target_segment": "all",
+      "thesis": "A one-hour video course that sets up a small business's books from scratch.",
+      "fit_score": {
+        "mean": 0.7,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Bookkeeper, small-business clients",
+          "level": "same",
+          "reason": "Setting up small-business books is her job."
+        }
+      ]
+    },
+    {
+      "name": "1:1 Books Review",
+      "type": "meeting",
+      "price": 75,
+      "target_segment": "all",
+      "thesis": "An hour on the person's own books, with a list of fixes.",
+      "fit_score": {
+        "mean": 0.8,
+        "sd": 0.15,
+        "source": "judged"
+      },
+      "experience_relevance": [
+        {
+          "experience": "Bookkeeper, small-business clients",
+          "level": "same",
+          "reason": "Reviewing a client's books is her day-to-day work."
+        }
+      ]
+    }
+  ],
+  "sources": {
+    "creator": "fictional persona",
+    "audience": "no audience: 0 followers and no posts, a real zero",
+    "warm_network": "invented interview answer for the fictional persona",
+    "candidate_products": "invented for the fictional persona"
+  }
+}

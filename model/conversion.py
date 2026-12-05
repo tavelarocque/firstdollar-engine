@@ -74,8 +74,9 @@ def typical_views_per_post(followers: ArrayLike, config: ModelConfig) -> ArrayLi
     YouNiverse (see priors.py). Views per follower fall smoothly as
     followers ^ (b - 1) at every size.
     """
-    followers = np.maximum(np.asarray(followers, dtype=float), 1.0)
+    followers = np.maximum(np.asarray(followers, dtype=float), 0.0)
     ref = config.reach_ref_followers
+    # 0 followers gives 0 views (0 ** b = 0 for b > 0): no log is taken.
     return ref * config.reach_ref_views_per_follower * (followers / ref) ** config.reach_follower_elasticity
 
 
@@ -93,15 +94,26 @@ def conversion_adjustment(followers: ArrayLike, config: ModelConfig) -> ArrayLik
     return _by_followers(followers, config.tier_conversion_adjustment, config)
 
 
+def conversion_followers(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
+    """The follower count the base conversion rate is read at.
+
+    Below ``conversion_min_followers`` (the first tier midpoint) the rate per
+    impression is held at its value there (see priors.CONVERSION_MIN_FOLLOWERS).
+    """
+    return np.maximum(np.asarray(followers, dtype=float), float(config.conversion_min_followers))
+
+
 def base_conversion(followers: ArrayLike, config: ModelConfig) -> ArrayLike:
     """Conversion prior at the $67 anchor with neutral fit, for a follower count.
 
     Implied sales per month (revenue anchor / 67) divided by typical reach,
     times the calibration adjustment. Smooth in followers: no jump when an
-    account crosses a tier boundary.
+    account crosses a tier boundary. Held flat below the first tier midpoint
+    (``conversion_followers``), so it is defined at 0 followers.
     """
-    sales_per_month = revenue_anchor(followers, config) / config.overall_avg_per_sale
-    return sales_per_month / typical_reach(followers, config) * conversion_adjustment(followers, config)
+    at = conversion_followers(followers, config)
+    sales_per_month = revenue_anchor(at, config) / config.overall_avg_per_sale
+    return sales_per_month / typical_reach(at, config) * conversion_adjustment(at, config)
 
 
 def raw_price_factor(price: ArrayLike, config: ModelConfig) -> ArrayLike:
@@ -487,9 +499,9 @@ def conversion_posterior(
 
     return ConversionPosterior(
         tier=tier,
-        revenue_anchor=float(revenue_anchor(followers, config)),
-        typical_reach=float(typical_reach(followers, config)),
-        conversion_adjustment=float(conversion_adjustment(followers, config)),
+        revenue_anchor=float(revenue_anchor(conversion_followers(followers, config), config)),
+        typical_reach=float(typical_reach(conversion_followers(followers, config), config)),
+        conversion_adjustment=float(conversion_adjustment(conversion_followers(followers, config), config)),
         base_conversion=base,
         price_factor=p_factor,
         price_factor_unclipped=float(raw_price_factor(price, config)),

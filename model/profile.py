@@ -491,7 +491,14 @@ def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Opti
     # the posts themselves (enough usable ones are needed).
     usable_views = [post.views for post in posts if post_counts_for_reach(post)]
     views_source = "profile"
-    if data.get("avg_views_per_post") is None and len(usable_views) >= priors.MIN_POSTS_FOR_REACH_FIT:
+    no_audience = followers == 0 and not usable_views and not data.get("avg_views_per_post")
+    if no_audience:
+        # No followers and no views: a real zero, not a missing number.
+        views_source = "none"
+        data = dict(data, avg_views_per_post=0.0)
+        if data.get("std_views_per_post") is None:
+            data["std_views_per_post"] = 0.0
+    elif data.get("avg_views_per_post") is None and len(usable_views) >= priors.MIN_POSTS_FOR_REACH_FIT:
         views_source = "posts"
         mean = sum(usable_views) / len(usable_views)
         variance = sum((v - mean) ** 2 for v in usable_views) / (len(usable_views) - 1)
@@ -499,7 +506,7 @@ def _parse_audience(data: Any, problems: List[str], warnings: List[str]) -> Opti
         if data.get("std_views_per_post") is None:
             data["std_views_per_post"] = variance ** 0.5
     avg_views = _number(
-        data, "avg_views_per_post", "audience", problems, minimum=0, exclusive_minimum=True
+        data, "avg_views_per_post", "audience", problems, minimum=0, exclusive_minimum=not no_audience
     )
     std_views = _number(data, "std_views_per_post", "audience", problems, required=False, minimum=0)
     posts_90 = _number(data, "posts_last_90_days", "audience", problems, required=False, minimum=0)

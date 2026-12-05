@@ -17,12 +17,14 @@ from .profile import Profile, is_all_segments
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
 from .launch import launch_timeline, sanity_band, sanity_flag
-from .stability import rank_stability
+from .stability import outreach_sensitivity, rank_stability
 from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
     metric_value,
     rank_shown,
+    CONFIRMATION_RUN,
+    SELECTION_RUN,
     resolve_seed,
     simulate_profile,
 )
@@ -371,10 +373,10 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
         "base_rate": float(post.base_conversion),
         "base_reason": "Stan average of $%s per month at %s followers, divided by the $%.0f average sale "
         "and a typical %s promo impressions (typical views per post %s from the YouNiverse slope %g, x %d "
-        "posts x %g promo reach factor), times the calibration adjustment %.2f."
+        "posts x %g promo reach factor), times the calibration adjustment %.2f.%s"
         % (
             "{:,.0f}".format(post.revenue_anchor),
-            "{:,.0f}".format(profile.audience.followers),
+            "{:,.0f}".format(max(profile.audience.followers, config.conversion_min_followers)),
             anchor,
             "{:,.0f}".format(post.typical_reach),
             "{:,.0f}".format(post.typical_reach / (priors.PLANNED_PROMOTIONS * priors.OVERLAP_DISCOUNT)),
@@ -382,6 +384,13 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
             priors.PLANNED_PROMOTIONS,
             priors.OVERLAP_DISCOUNT,
             post.conversion_adjustment,
+            ""
+            if profile.audience.followers >= config.conversion_min_followers
+            else " Below %s followers the rate per impression is held at its value there (this account has %s)."
+            % (
+                "{:,.0f}".format(config.conversion_min_followers),
+                "{:,.0f}".format(profile.audience.followers),
+            ),
         ),
         "steps": steps,
         "final_rate": float(post.mean),
@@ -410,6 +419,23 @@ def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> 
         "revenue_per_creator_hour": _money(mean_revenue / max(mean_hours, 1e-9)),
         "sharpe_like": round(sim.sharpe_like, 4),
         "ranking_metric_value": _rate(metric_value(sim, config.ranking_metric)),
+    }
+
+
+def _channels(sim: ProductSimulation, expected_sales: float) -> Dict[str, Any]:
+    """Where the ticket's expected sales come from: the posts (social) or direct outreach (warm).
+
+    The split is taken before any capacity cap and applied to the expected
+    sales shown, so the two parts add up to them.
+    """
+    social, warm = sim.social_expected_sales, sim.warm_expected_sales
+    total = social + warm
+    warm_share = warm / total if total > 0 else None
+    return {
+        "promo_impressions": round(sim.reach_centre, 1),
+        "social_expected_sales": round(expected_sales * (1.0 - warm_share), 4) if warm_share is not None else 0.0,
+        "warm_expected_sales": round(expected_sales * warm_share, 4) if warm_share is not None else 0.0,
+        "warm_share": _prob(warm_share) if warm_share is not None else None,
     }
 
 
@@ -450,7 +476,8 @@ def build_ticket(
         key_risk = sim.product.key_risk
         notes.append("Model risk: " + model_risk)
     sanity = sanity_band(post.mean if sim.feasible else 0.0, config)
-    flag = sanity_flag(sim.product.name, sanity) if sim.feasible else None
+    # With no promo impressions the per-impression band has nothing to check.
+    flag = sanity_flag(sim.product.name, sanity) if sim.feasible and sim.reach_centre > 0 else None
     if flag:
         notes.append(flag)
     return {
@@ -488,6 +515,7 @@ def build_ticket(
         "sharpe_like": headline["sharpe_like"],
         "ranking_metric_value": headline["ranking_metric_value"],
         "selection_run": _headline(selection_sim, profile, config) if selection_sim else None,
+        "channels": _channels(sim, headline["expected_sales"]),
         "outreach_expected_sales": round(sim.outreach_expected_sales, 4),
         "outreach_scale": round(sim.outreach_scale, 4),
         "within_time_budget": bool(mean_hours <= budget),
@@ -704,6 +732,7 @@ def build_report(
     seed: int,
     fresh: Optional[Dict[str, ProductSimulation]] = None,
     stability: Optional[Dict[str, Any]] = None,
+    key_assumption: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the full output document: tickets, pairs, assumptions, summary.
 
@@ -737,8 +766,14 @@ def build_report(
     warnings = list(profile.warnings)
     model_warnings = [w for w in (spread["warning"], spread["experience_warning"]) if w]
     model_warnings.extend(
-        flag for ticket in tickets if ticket["feasible"] for flag in [sanity_flag(ticket["name"], ticket["sanity"])] if flag
+        flag
+        for ticket in tickets
+        if ticket["feasible"] and ticket["channels"]["promo_impressions"] > 0
+        for flag in [sanity_flag(ticket["name"], ticket["sanity"])]
+        if flag
     )
+    if key_assumption and key_assumption["flagged"]:
+        model_warnings.append(key_assumption["note"])
     warnings.extend(model_warnings)
     report: Dict[str, Any] = {
         "model_version": priors.MODEL_VERSION,
@@ -788,6 +823,7 @@ def build_report(
         "model_warnings": model_warnings,
         "fit_spread": spread,
         "stability": stability,
+        "key_assumption": key_assumption,
     }
     report["summary"] = format_summary(report)
     return report
@@ -916,7 +952,17 @@ def format_summary(report: Dict[str, Any]) -> str:
             )
         )
     warm = report.get("warm_network")
-    if warm and warm["applied"]:
+    if warm and warm["applied"] and report.get("reach_source") == "none":
+        lines.append(
+            "Warm network: no audience to post to; direct outreach to %d contacts adds about %.1f expected "
+            "sales to the average in-budget product (assumed %g%%), scaled per product by its conversion."
+            % (
+                warm["reachable_contacts"],
+                warm["outreach_expected_sales_per_product"],
+                100 * warm["outreach_purchase_rate"],
+            )
+        )
+    elif warm and warm["applied"]:
         lines.append(
             "Warm network: %.0f%% of the audience know you personally (conversion x%.3f); direct outreach to %d "
             "contacts adds about %.1f expected sales to the average in-budget product (assumed %g%%), "
@@ -927,6 +973,25 @@ def format_summary(report: Dict[str, Any]) -> str:
                 warm["reachable_contacts"],
                 warm["outreach_expected_sales_per_product"],
                 100 * warm["outreach_purchase_rate"],
+            )
+        )
+    key = report.get("key_assumption")
+    if key and key["flagged"]:
+        p = key["p_sale"]
+        lines.append("")
+        lines.append("KEY ASSUMPTION: the outreach purchase rate (%g%%, no source)" % (100 * key["base"]))
+        lines.append(
+            "    %.0f%% of %s's expected sales come from contacts messaged directly. Over %g%% to %g%%, its "
+            "chance of a first sale moves from %.0f%% to %.0f%% (%.0f%% at the centre), %.0f points."
+            % (
+                100 * key["warm_share_of_expected_sales"],
+                key["product"],
+                100 * key["range"][0],
+                100 * key["range"][1],
+                100 * p["low"],
+                100 * p["high"],
+                100 * p["base"],
+                key["p_sale_swing_points"],
             )
         )
     lines.append("")
@@ -967,20 +1032,35 @@ def format_summary(report: Dict[str, Any]) -> str:
             )
         lines.append(detail)
         launch = ticket["launch"]["expected_sales"]
+        channels = ticket["channels"]
+        if channels["promo_impressions"] > 0:
+            check = "%.3g purchases per 1,000 promo impressions (band %g to %g)" % (
+                ticket["sanity"]["purchases_per_1000"],
+                ticket["sanity"]["cold_traffic"],
+                ticket["sanity"]["warm_email"],
+            )
+        else:
+            check = "no promo impressions"
         lines.append(
-            "    Launch week: %.1f sales on day 1, %.1f by day 3, %.1f by day %d%s | %.3g purchases per 1,000 "
-            "promo impressions (band %g to %g)"
+            "    Launch week: %.1f sales on day 1, %.1f by day 3, %.1f by day %d%s | %s"
             % (
                 launch[0],
                 sum(launch[:3]),
                 sum(launch),
                 len(launch),
                 " (cart closes)" if ticket["launch"]["cart_close_day"] else "",
-                ticket["sanity"]["purchases_per_1000"],
-                ticket["sanity"]["cold_traffic"],
-                ticket["sanity"]["warm_email"],
+                check,
             )
         )
+        if channels["warm_share"] is not None and channels["warm_expected_sales"] > 0:
+            lines.append(
+                "    Channels: %.2f expected sales, %.0f%% from direct outreach (warm), %.0f%% from the posts (social)"
+                % (
+                    ticket["expected_sales"],
+                    100 * channels["warm_share"],
+                    100 * (1.0 - channels["warm_share"]),
+                )
+            )
         lines.append("    Key risk: " + ticket["key_risk"])
         if ticket["resimulated"]:
             before = ticket["selection_run"]
@@ -1029,7 +1109,11 @@ def format_summary(report: Dict[str, Any]) -> str:
             % (
                 pair["sharpe_like"],
                 pair["correlation"],
-                "same segment, shared impressions" if pair["same_segment"] else "different segments",
+                "same contacts and the same creator draw"
+                if report.get("reach_source") == "none"
+                else "same segment, shared impressions"
+                if pair["same_segment"]
+                else "different segments",
             )
         )
         lines.append(
@@ -1116,7 +1200,12 @@ def run_model(
     sims, fresh = rank_shown(profile, selection, config, seed)
     pairs = rank_pairs(selection, config)
     stability = rank_stability(profile, selection, config, seed) if config.stability else None
-    report = build_report(profile, sims, pairs, config, seed, fresh, stability)
+    key = None
+    if sims:
+        name = sims[0].product.name
+        run = CONFIRMATION_RUN if name in fresh else SELECTION_RUN
+        key = outreach_sensitivity(profile, fresh.get(name, sims[0]), config, seed, run=run)
+    report = build_report(profile, sims, pairs, config, seed, fresh, stability, key)
     if include_calibration:
         report["calibration"] = calibration_summary(config)
     return report
