@@ -263,6 +263,26 @@ def is_all_segments(name: str) -> bool:
 
 
 @dataclass(frozen=True)
+class ReferralHop:
+    """Observed referral figures for one hop (hop 1 = sent directly by the creator)."""
+
+    hop: int
+    sent: float
+    opened: float
+    bought: float
+    reshared: float
+
+
+@dataclass(frozen=True)
+class Referral:
+    """The referral chain: contacts who opted in to hear about the launch, and any observed tree."""
+
+    enabled: bool
+    opted_in_contacts: int
+    observed: Optional[List[ReferralHop]] = None
+
+
+@dataclass(frozen=True)
 class WarmNetwork:
     """People who know the creator: the warm share of reach and direct contacts.
 
@@ -280,6 +300,7 @@ class WarmNetwork:
     notes: str = ""
     close_contacts: int = 0
     acquaintance_contacts: int = 0
+    referral: Optional[Referral] = None
 
     @property
     def unspecified_contacts(self) -> int:
@@ -726,6 +747,7 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
             "warm_network.close_contacts + acquaintance_contacts (%d) is more than reachable_contacts (%d)"
             % (close + acquaintance, contacts)
         )
+    referral = _parse_referral(data.get("referral"), data.get("referral_observed"), contacts, problems)
     if len(problems) > before:
         return None
     return WarmNetwork(
@@ -735,7 +757,65 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
         notes=str(data.get("notes") or ""),
         close_contacts=close,
         acquaintance_contacts=acquaintance,
+        referral=referral,
     )
+
+
+def _parse_referral(data: Any, observed: Any, contacts: Optional[int], problems: List[str]) -> Optional[Referral]:
+    """warm_network.referral and warm_network.referral_observed (per-hop aggregates)."""
+    if data is None:
+        if observed is not None:
+            problems.append("warm_network.referral_observed needs warm_network.referral")
+        return None
+    if not isinstance(data, dict):
+        problems.append("warm_network.referral must be an object or null")
+        return None
+    enabled = data.get("enabled", False)
+    if not isinstance(enabled, bool):
+        problems.append("warm_network.referral.enabled must be true or false")
+        return None
+    opted = _number(data, "opted_in_contacts", "warm_network.referral", problems, required=enabled, minimum=0)
+    if opted is not None and opted != int(opted):
+        problems.append("warm_network.referral.opted_in_contacts must be a whole number, got %g" % opted)
+    if opted is not None and contacts is not None and opted > contacts:
+        problems.append(
+            "warm_network.referral.opted_in_contacts (%g) cannot exceed warm_network.reachable_contacts (%d)"
+            % (opted, contacts)
+        )
+    hops: Optional[List[ReferralHop]] = None
+    if observed is not None:
+        if not isinstance(observed, list):
+            problems.append("warm_network.referral_observed must be a list or null")
+        else:
+            hops = []
+            for i, item in enumerate(observed):
+                path = "warm_network.referral_observed[%d]" % i
+                if not isinstance(item, dict):
+                    problems.append(path + " must be an object")
+                    continue
+                values = {}
+                for key in ("hop", "sent", "opened", "bought", "reshared"):
+                    value = _number(item, key, path, problems, minimum=1 if key == "hop" else 0)
+                    if value is not None and value != int(value):
+                        problems.append("%s.%s must be a whole number, got %g" % (path, key, value))
+                    values[key] = value
+                if any(v is None for v in values.values()):
+                    continue
+                if values["hop"] != i + 1:
+                    problems.append("%s.hop is %g: hops must run 1, 2, 3 and so on in order" % (path, values["hop"]))
+                if values["opened"] > values["sent"]:
+                    problems.append("%s.opened (%g) cannot exceed sent (%g)" % (path, values["opened"], values["sent"]))
+                for key in ("bought", "reshared"):
+                    if values[key] > values["opened"]:
+                        problems.append(
+                            "%s.%s (%g) cannot exceed opened (%g)" % (path, key, values[key], values["opened"])
+                        )
+                hops.append(ReferralHop(int(values["hop"]), float(values["sent"]), float(values["opened"]),
+                                        float(values["bought"]), float(values["reshared"])))
+            hops = hops or None
+    if opted is None:
+        return None
+    return Referral(enabled=enabled, opted_in_contacts=int(opted), observed=hops)
 
 
 def _parse_constraints(data: Any, problems: List[str]) -> Optional[Constraints]:

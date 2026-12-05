@@ -43,6 +43,7 @@ STAGES = [
     "Simulation and ranking",
     "Decision surface",
     "After launch",
+    "Referral chain",
 ]
 
 # Section header in priors.py -> stage.
@@ -63,6 +64,7 @@ SECTION_STAGE = {
     "LAUNCH TIMELINE AND SANITY BAND": "Simulation and ranking",
     "DECISION SURFACE": "Decision surface",
     "AFTER LAUNCH": "After launch",
+    "REFERRAL CHAIN": "Referral chain",
 }
 
 # Name prefixes that belong to a different stage than their section.
@@ -273,6 +275,17 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "AFTER_LAUNCH_REASK_FACTOR_RANGE": ("As above", "Documented range of the re-ask factor (0.3 to 0.8); not drawn in the stability check."),
     "AFTER_LAUNCH_REPEAT_REACH": ("Indirect: Damgaard and Gravert, The hidden costs of nudging ([link](https://repec.econ.au.dk/repec/afn/wp/16/wp16_03.pdf)): a reminder 7 days after the first ask raised giving from 0.35% to 0.53%, about half the first ask's yield, with a deadline; Mailchimp resend data ([link](https://mailchimp.com/resources/the-value-of-a-resend-campaign-by-the-numbers/)): resending to non-openers added about a third of the original opens", "Promo impressions when continuing the launched product, as a share of a fresh launch's: the same audience has seen the offer. Set below 0.5 because a second month has no new deadline and reaches people who already saw it. Other products get fresh reach. Not in the stability check."),
     "AFTER_LAUNCH_REPEAT_REACH_RANGE": ("As above", "Documented range of the repeat-reach factor (0.25 to 0.6); not drawn in the stability check."),
+    # Referral chain
+    "REFERRAL_RESHARE_P": ("Leskovec, Adamic and Huberman 2007 ([link](https://arxiv.org/abs/physics/0509039)): 27.8% of buyers recommended; Gershon and Jiang 2024: 7.6% to 11.9% of customers made a successful referral", "Probability an opened recipient reshares the product. With the fanout and open rate it sets the branching factor r = 0.10 x 2.5 x 0.5 = 0.125; below 1 chains die out (Goel, Watts and Goldstein 2012, [link](https://5harad.com/papers/diffusion.pdf); Goel, Anderson, Hofman and Watts 2016, [link](https://5harad.com/papers/twiral.pdf)). Referral block only; not in the stability check."),
+    "REFERRAL_RESHARE_P_RANGE": ("As above", "Documented range (0.03 to 0.28); not drawn in the stability check."),
+    "REFERRAL_FANOUT": ("Leskovec, Adamic and Huberman 2007 ([link](https://arxiv.org/abs/physics/0509039)): about 2 recommendations per sender for books and music, about 10 for DVDs", "People each resharer sends it to. Referral block only; not in the stability check."),
+    "REFERRAL_FANOUT_RANGE": ("As above", "Documented range (1 to 10); not drawn in the stability check."),
+    "REFERRAL_OPEN_RATE": ("Bracketed: Jagatic et al. 2007 ([link](https://webpages.charlotte.edu/richter/classes/2007/6010/readings/phishing-preprint.pdf)): 72% clicked a link that appeared to come from a friend against 16% from an unknown sender, an upper bound; Klaviyo brand SMS click rate about 5.6% (vendor). The \"98% of SMS are opened\" figure comes from a 2010 Mobilesquared paper whose authors no longer stand by it", "Probability a reshared message is opened. Referral block only; not in the stability check."),
+    "REFERRAL_OPEN_RATE_RANGE": ("As above", "Documented range (0.3 to 0.75); not drawn in the stability check."),
+    "REFERRAL_HOP_DECAY": ("Analogy: Christakis and Fowler 2008: contagion falls to about 0.64 of its one-step effect at two steps", "Purchase rate at hop h is the hop-1 rate x d^(h - 1). Referral block only; not in the stability check."),
+    "REFERRAL_HOP_DECAY_RANGE": ("As above", "Documented range (0.3 to 0.65); not drawn in the stability check."),
+    "REFERRAL_PRIOR_RECIPIENTS": ("", "Pseudo-recipients behind the Beta priors on the reshare probability, the open rate and each hop's purchase rate; observed referral data updates them."),
+    "REFERRAL_MAX_DEPTH": ("", "Hops simulated in the referral chain (hop 1 is the creator's own messages)."),
 }
 
 

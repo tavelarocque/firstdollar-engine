@@ -11,7 +11,7 @@ in NESTED against its TypeScript type, key by key:
 Marcus covers the full output; zero_audience covers the warm-only case, where
 the sanity rate is null; tiny_account covers a profile without a warm network;
 marcus_after_launch_flop covers the after_launch block, and with 5 hours a
-week its pivot_brief.
+week its pivot_brief; marcus_referral covers the referral block.
 Standard library only.
 
     .venv/bin/python -m pytest api/tests/test_model_result_types.py
@@ -28,7 +28,13 @@ from api import server as api_server
 
 REPO = Path(__file__).resolve().parents[2]
 TYPES = REPO / "api" / "model_result.ts"
-EXAMPLES = ("marcus_banker_bb.json", "zero_audience.json", "tiny_account.json", "marcus_after_launch_flop.json")
+EXAMPLES = (
+    "marcus_banker_bb.json",
+    "zero_audience.json",
+    "tiny_account.json",
+    "marcus_after_launch_flop.json",
+    "marcus_referral.json",
+)
 # Built from an example in memory: (base example, change to the profile). The
 # flop with 5 hours a week pivots without --ai-assisted (the API default), so
 # it reaches pivot_brief.
@@ -65,6 +71,13 @@ NESTED = {
     "warm_network": "WarmNetwork",
     "warm_network.outreach_rates": "OutreachRates",
     "key_assumption": "KeyAssumption",
+    "referral": "Referral",
+    "referral.by_hop[]": "ReferralHop",
+    "referral.per_ticket[]": "ReferralTicket",
+    "referral.observed": "ReferralObserved",
+    "referral.observed.reshare_p": "ReferralParameter",
+    "referral.observed.open_rate": "ReferralParameter",
+    "referral.observed.by_hop[]": "ReferralObservedHop",
     "after_launch": "AfterLaunch",
     "after_launch.launched[]": "AfterLaunchLaunched",
     "after_launch.launched[].observed": "AfterLaunchObserved",

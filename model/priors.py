@@ -709,6 +709,60 @@ AFTER_LAUNCH_REPEAT_REACH: float = 0.4
 AFTER_LAUNCH_REPEAT_REACH_RANGE: Tuple[float, float] = (0.25, 0.6)
 
 # ---------------------------------------------------------------------------
+# REFERRAL CHAIN (only when warm_network.referral.enabled)
+# ---------------------------------------------------------------------------
+# Reported in its own block, never in the ranking, and none of it is in the
+# rank stability check.
+# Hop 1 is the creator's own messages to contacts who opted in; each opened
+# recipient reshares with probability s to k people, who open with
+# probability o. The branching factor is r = s x k x o: at the central values
+# r = 0.10 x 2.5 x 0.5 = 0.125. r < 1 means chains die out, with an expected
+# tree size of about 1 / (1 - r) per opened seed (1.14 here). Cross-check:
+# Goel, Watts and Goldstein 2012 (https://5harad.com/papers/diffusion.pdf):
+# 73% to 96% of cascades never spread and 94% to 99% of adoptions are within
+# one degree of the seed; Goel, Anderson, Hofman and Watts 2016
+# (https://5harad.com/papers/twiral.pdf): mean cascade size 1.3 on Twitter.
+
+# SOURCED: probability an opened recipient reshares, 0.10, documented range
+# 0.03 to 0.28.
+# - Leskovec, Adamic and Huberman 2007, "The dynamics of viral marketing"
+#   (https://arxiv.org/abs/physics/0509039): 27.8% of buyers recommended the
+#   product; the top of the range (buyers, not all recipients).
+# - Gershon and Jiang 2024: 7.6% to 11.9% of customers made a successful
+#   referral.
+REFERRAL_RESHARE_P: float = 0.10
+REFERRAL_RESHARE_P_RANGE: Tuple[float, float] = (0.03, 0.28)
+# SOURCED: people each resharer sends it to, 2.5, documented range 1 to 10.
+# - Leskovec, Adamic and Huberman 2007: about 2 recommendations per sender for
+#   books and music, about 10 for DVDs.
+REFERRAL_FANOUT: float = 2.5
+REFERRAL_FANOUT_RANGE: Tuple[float, float] = (1.0, 10.0)
+# SOURCED (bracketed): probability a reshared message is opened, 0.5,
+# documented range 0.3 to 0.75.
+# - Jagatic et al. 2007, "Social phishing", controlled experiment
+#   (https://webpages.charlotte.edu/richter/classes/2007/6010/readings/phishing-preprint.pdf):
+#   72% clicked a link in an email that appeared to come from a friend against
+#   16% from an unknown sender; an upper bound, since the link had no sales
+#   framing.
+# - Klaviyo benchmark: brand SMS click rate about 5.6% (vendor figure; a
+#   brand, not a friend, so a floor).
+# The widely repeated "98% of SMS are opened" comes from a 2010 Mobilesquared
+# paper whose authors no longer stand by it (now about 55% read); not used.
+REFERRAL_OPEN_RATE: float = 0.5
+REFERRAL_OPEN_RATE_RANGE: Tuple[float, float] = (0.3, 0.75)
+# ASSUMPTION: purchase rate at hop h is the hop-1 rate x d^(h - 1), d = 0.5,
+# documented range 0.3 to 0.65. Analogy: Christakis and Fowler 2008, "The
+# collective dynamics of smoking in a large social network": contagion falls
+# to about 0.64 of its one-step effect at two steps; the top of the range.
+REFERRAL_HOP_DECAY: float = 0.5
+REFERRAL_HOP_DECAY_RANGE: Tuple[float, float] = (0.3, 0.65)
+# SETTING: the Beta priors on s, o and each hop's purchase rate are worth this
+# many pseudo-recipients; observed referral data updates them.
+REFERRAL_PRIOR_RECIPIENTS: float = 10.0
+# SETTING: hops simulated (hop 1 is the creator's own messages).
+REFERRAL_MAX_DEPTH: int = 6
+
+# ---------------------------------------------------------------------------
 # DECISION SURFACE (reported for the #1 product, not used in the ranking)
 # ---------------------------------------------------------------------------
 # P(first sale) and expected revenue over a grid of price and reach for the
@@ -1234,6 +1288,12 @@ class ModelConfig:
     after_launch_posterior_draws: int = AFTER_LAUNCH_POSTERIOR_DRAWS
     after_launch_reask_factor: float = AFTER_LAUNCH_REASK_FACTOR
     after_launch_repeat_reach: float = AFTER_LAUNCH_REPEAT_REACH
+    referral_reshare_p: float = REFERRAL_RESHARE_P
+    referral_fanout: float = REFERRAL_FANOUT
+    referral_open_rate: float = REFERRAL_OPEN_RATE
+    referral_hop_decay: float = REFERRAL_HOP_DECAY
+    referral_prior_recipients: float = REFERRAL_PRIOR_RECIPIENTS
+    referral_max_depth: int = REFERRAL_MAX_DEPTH
     stability_runs: int = STABILITY_RUNS
     stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
     stability_experience_range: float = STABILITY_EXPERIENCE_RANGE

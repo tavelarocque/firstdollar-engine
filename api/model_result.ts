@@ -149,6 +149,8 @@ export type ModelResult = {
   key_assumption: KeyAssumption | null;
   /** P(first sale) and expected revenue for the #1 product over price x reach; null when switched off or #1 is infeasible. */
   surface: Surface | null;
+  /** The referral chain; null unless warm_network.referral.enabled. Reported only, never in the ranking. */
+  referral: Referral | null;
   /** Keep or pivot after a launch; null unless the profile has launch_results. Always the last key. */
   after_launch: AfterLaunch | null;
   /** A few plain-language sentences summarising the result. */
@@ -1005,6 +1007,73 @@ export type AfterLaunch = {
   assumptions: string[];
 };
 
+/** The referral chain (model/referral.py). */
+export type Referral = {
+  /** Branching factor r = reshare probability x fanout x open rate (mean over draws). Below 1, chains die out. */
+  r: number;
+  /** [p10, p90] of r. */
+  r_interval: number[];
+  /** One row per hop, 1 to 6, for the #1 ticket (or the launched product). Hop 1 is the creator's own messages. */
+  by_hop: ReferralHop[];
+  /** Expected buyers from hop 2 on: what the chain adds to the warm sales already in the ticket. */
+  extra_buyers: number;
+  /** Every ticket's chance of a first sale without and with the chain's buyers from hop 2 on. */
+  per_ticket: ReferralTicket[];
+  /** First hop where expected recipients fall below 1; null if it never does within 6 hops. */
+  drops_off_at_hop: number | null;
+  /** The posteriors after referral_observed; null without observed data. */
+  observed: ReferralObserved | null;
+  /** Plain-language notes on the chain's assumptions. */
+  assumptions: string[];
+};
+
+export type ReferralHop = {
+  /** 1 = sent directly by the creator. */
+  hop: number;
+  /** Expected recipients at this hop. */
+  recipients: number;
+  /** Expected buyers at this hop (hop 1's are already in the ticket's warm sales). */
+  buyers: number;
+  recipients_p10: number;
+  recipients_p90: number;
+  buyers_p10: number;
+  buyers_p90: number;
+};
+
+export type ReferralTicket = {
+  /** Ticket name. */
+  name: string;
+  /** The ticket's chance of at least one sale in 30 days (its p_at_least_one_sale). */
+  p_first_sale_without: number;
+  /** The same with the chain's buyers from hop 2 on. */
+  p_first_sale_with: number;
+};
+
+export type ReferralObserved = {
+  /** Posterior of the reshare probability. */
+  reshare_p: ReferralParameter;
+  /** Posterior of the open rate. */
+  open_rate: ReferralParameter;
+  /** The observed hops, with each hop's posterior purchase rate per recipient. */
+  by_hop: ReferralObservedHop[];
+};
+
+export type ReferralParameter = {
+  mean: number;
+  p10: number;
+  p90: number;
+};
+
+export type ReferralObservedHop = {
+  hop: number;
+  sent: number;
+  opened: number;
+  bought: number;
+  reshared: number;
+  /** Posterior mean purchase rate per recipient at this hop. */
+  purchase_rate_mean: number;
+};
+
 /** The brief for the next idea after a pivot. */
 export type PivotBrief = {
   /** Build hours left this month (same as after_launch.remaining_hours). */
@@ -1432,6 +1501,23 @@ export type ModelProfileWarmNetwork = {
   source?: string;
   /** Display: who the contacts are. */
   notes?: string;
+  /** The referral chain: contacts who opted in to hear about the launch. */
+  referral?: { enabled: boolean; opted_in_contacts: number } | null;
+  /** Observed referral figures per hop after launch, hops 1, 2, 3 in order. Needs referral. */
+  referral_observed?: ModelProfileReferralHop[] | null;
+};
+
+/** One hop of observed referral figures (model/schema.md, warm_network.referral_observed[]). */
+export type ModelProfileReferralHop = {
+  /** 1 = sent directly by the creator; consecutive from 1. */
+  hop: number;
+  sent: number;
+  /** At most sent. */
+  opened: number;
+  /** At most opened. */
+  bought: number;
+  /** At most opened. */
+  reshared: number;
 };
 
 /** Fit as a number, an object with mean and sd, or a list of samples. */

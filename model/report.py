@@ -14,6 +14,7 @@ from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
 from .after_launch import after_launch
+from .referral import referral_block
 from .profile import Profile, is_all_segments, unset_segment_warning
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
@@ -1245,6 +1246,10 @@ def run_model(
     report["surface"] = surface
     if include_calibration:
         report["calibration"] = calibration_summary(config)
+    # The referral chain, null unless warm_network.referral is enabled; reported only, never ranked.
+    shown = [fresh.get(sim.product.name, sim) for sim in sims]
+    launched = profile.launch_results[0].product if profile.launch_results else None
+    report["referral"] = referral_block(profile, shown, config, seed, reference=launched)
     # Last key, so a run without launch results is the same document plus "after_launch": null.
     report["after_launch"] = after_launch(profile, sims, config, seed)
     if report["after_launch"] is not None:

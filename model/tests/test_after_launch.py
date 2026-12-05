@@ -23,7 +23,7 @@ FAST = ModelConfig(stability=False, surface=False)
 DEMO = ModelConfig(stability=False, surface=False, ai_assisted=True)
 
 # sha256 of the /run output (the server's serialization) at seed 42, recorded
-# before the after-launch feature, with the new "after_launch" key removed.
+# before the after-launch feature, with the new "referral" and "after_launch" keys removed.
 FROZEN = {
     ("marcus_banker_bb.json", False): "9c6c84e31d4bbcb352322123d52ef818cdcc3c0d354df72edf604a2d77f79001",
     ("marcus_banker_bb.json", True): "3e36c00e123e931e17f3ae6c647d9e6220fa94e6ae420d03a93a1df335cad689",
@@ -43,7 +43,8 @@ def marcus_with(results, hours_per_week=None):
 def test_frozen_demo_outputs_are_byte_identical(name, ai_assisted):
     config = replace(priors.DEFAULT_CONFIG, ai_assisted=ai_assisted)
     report = run_model(load_profile(EXAMPLES / name), config, seed=42, include_calibration=True)
-    assert list(report)[-1] == "after_launch" and report.pop("after_launch") is None
+    assert list(report)[-2:] == ["referral", "after_launch"]
+    assert report.pop("after_launch") is None and report.pop("referral") is None
     payload = (json.dumps(report, indent=2) + "\n").encode("utf-8")
     assert hashlib.sha256(payload).hexdigest() == FROZEN[(name, ai_assisted)]
 
