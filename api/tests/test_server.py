@@ -78,6 +78,41 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(body, json.loads(cli.stdout))
 
+    def _cli(self, *flags):
+        cli = subprocess.run(
+            [sys.executable, "-m", "model", "run", str(EXAMPLE), "--seed", "42", "--json", *flags],
+            cwd=str(REPO), capture_output=True, text=True, check=True,
+        )
+        return json.loads(cli.stdout)
+
+    def test_without_ai_assisted_the_run_is_unchanged(self):
+        """No parameter, or ai_assisted=0, gives exactly the engine's default run."""
+        default = self._cli()
+        for path in ("/run?seed=42", "/run?seed=42&ai_assisted=0", "/run?seed=42&ai_assisted=false"):
+            status, _, body = call(self.base, path, self.profile)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, default, path)
+
+    def test_ai_assisted_is_the_cli_flag(self):
+        """ai_assisted=1 is --ai-assisted: the AI cut steadies the ranking, chances and EV stay put."""
+        _, _, plain = call(self.base, "/run?seed=42", self.profile)
+        status, _, ai = call(self.base, "/run?seed=42&ai_assisted=1", self.profile)
+        self.assertEqual(status, 200)
+        self.assertEqual(ai, self._cli("--ai-assisted"))
+        _, _, ai_true = call(self.base, "/run?seed=42&ai_assisted=true", self.profile)
+        self.assertEqual(ai_true, ai)
+        self.assertAlmostEqual(ai["stability"]["p_top_unchanged"], 0.899, places=3)
+        self.assertNotAlmostEqual(plain["stability"]["p_top_unchanged"], 0.899, places=3)
+        by_name = {t["name"]: t for t in plain["tickets"]}
+        for t in ai["tickets"]:
+            self.assertEqual(t["p_at_least_one_sale"], by_name[t["name"]]["p_at_least_one_sale"], t["name"])
+            self.assertEqual(t["revenue"]["mean"], by_name[t["name"]]["revenue"]["mean"], t["name"])
+
+    def test_bad_ai_assisted_is_400(self):
+        status, _, body = call(self.base, "/run?ai_assisted=maybe", self.profile)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "bad_query")
+
     def test_junk_profile_is_400_with_problems(self):
         status, _, body = call(self.base, "/run", {"hello": "world"})
         self.assertEqual(status, 400)
