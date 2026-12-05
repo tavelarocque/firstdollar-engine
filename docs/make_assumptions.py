@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Generate docs/ASSUMPTIONS.md, the assumptions register, from model/priors.py.
+
+    python3 docs/make_assumptions.py            # writes docs/ASSUMPTIONS.md
+    python3 docs/make_assumptions.py --check    # exit 1 if the file is out of date
+
+Standard library only. It reads the engine without importing the package:
+  - values: priors.py is executed on its own (it imports only the standard
+    library), so derived values such as the format multipliers are exact;
+  - comments, order and sections: parsed from the source text with ast;
+  - stability ranges: parsed from model/stability.py.
+
+Status is assigned by fixed rules from the markers in each parameter's
+comment, never guessed (see STATUS_RULES). A parameter whose comment carries
+no marker is listed as "status unclear". The short source and "what it
+affects" texts are curated below; a parameter that is new in priors.py and
+has no curated text falls back to its comment and is reported on stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import importlib.util
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+DOCS = Path(__file__).resolve().parent
+REPO = DOCS.parent
+PRIORS = REPO / "model" / "priors.py"
+STABILITY = REPO / "model" / "stability.py"
+OUT = DOCS / "ASSUMPTIONS.md"
+
+STAGES = [
+    "Reach",
+    "Conversion",
+    "Fit and factors",
+    "Experience",
+    "Warm network",
+    "Budget and hours",
+    "Simulation and ranking",
+]
+
+# Section header in priors.py -> stage.
+SECTION_STAGE = {
+    "STAN DATA": "Conversion",
+    "REACH": "Reach",
+    "CONVERSION": "Conversion",
+    "EXPERIENCE": "Experience",
+    "RANK STABILITY CHECK": "Simulation and ranking",
+    "WARM NETWORK": "Warm network",
+    "AUDIENCE SIGNALS": "Reach",
+    "CAPACITY AND CREATOR HOURS": "Budget and hours",
+    "MONTE CARLO AND FAN CHART": "Simulation and ranking",
+    "RANKING": "Simulation and ranking",
+    "PORTFOLIO": "Simulation and ranking",
+    "THOMPSON SAMPLING": "Simulation and ranking",
+    "CALIBRATION POPULATION": "Conversion",
+}
+
+# Name prefixes that belong to a different stage than their section.
+NAME_STAGE = [
+    ("FIT_SPREAD_WARNING", "Fit and factors"),
+    ("FIT_", "Fit and factors"),
+    ("EXPERTISE_LOADING", "Fit and factors"),
+    ("FACTOR_PRIOR_", "Fit and factors"),
+    ("EXPERIENCE_FIT_SHIFT", "Fit and factors"),
+]
+
+# Not parameters: metadata and display text.
+SKIP = {"MODEL_VERSION", "STAN_SOURCE_URL", "CAVEATS", "DEFAULT_CONFIG"}
+
+# Status rules, applied in order to the comment that governs a parameter.
+# (status, regex the comment must match, regex the parameter name must match)
+STATUS_RULES: List[Tuple[str, str, str]] = [
+    ("derived (not an input)", r"\bDERIVED\b|Resulting multipliers", r""),
+    ("numerical guard", r"[Nn]umerical guard", r""),
+    ("measured", r"validation/results\.json", r""),
+    ("secondary source", r"\bEXTRAPOLATED\b", r""),
+    ("sourced + assumption", r"\bSOURCED\b(?=.*\bASSUMPTION\b)|\bASSUMPTION\b(?=.*\bSOURCED\b)", r""),
+    ("sourced", r"\bSOURCED\b", r""),
+    ("assumption", r"\bASSUMPTION\b", r""),
+    # Stan's published figures carry no marker of their own: the module
+    # docstring declares the STAN DATA block as published data.
+    ("sourced", r"", r"^(STAN_|TIERS$)"),
+]
+STATUS_UNCLEAR = "status unclear"
+
+STAN = "Stan, State of the Creator Economy 2026 ([link](https://stan.store/blog/state-of-the-creator-economy))"
+YOUNIVERSE = "Ribeiro and West 2021, YouNiverse, ICWSM; measured in [validation/](../validation/README.md)"
+SMITH = "Smith and Winkler 2006, The Optimizer's Curse, Management Science 52(3)"
+
+# Curated short source (only where the comment cites one) and "what it affects".
+CURATED: Dict[str, Tuple[str, str]] = {
+    # Stan data and tiers
+    "TIERS": (STAN, "Follower tier boundaries for Stan's figures and the output's tier label."),
+    "TIER_LOG10_MIDPOINTS": ("", "Follower count each tier's figures are pinned to before interpolation."),
+    "STAN_TIER_MONTHLY_REVENUE": (STAN, "Revenue anchor behind the conversion prior, per tier."),
+    "STAN_AVG_PER_SALE": (STAN, "Default price per format when the product gives none."),
+    "STAN_OVERALL_AVG_PER_SALE": (STAN, "Price anchor: turns tier revenue into sales; reference price for the price effect."),
+    "STAN_UNITS_SOLD_2025": (STAN, "Input to the format demand multiplier."),
+    "PRODUCT_TYPE_ALIASES": ("", "Which spellings of a product type are accepted from the interview."),
+    # Reach
+    "PLANNED_PROMOTIONS": ("", "Posts promoting the product in 30 days; scales reach."),
+    "OVERLAP_DISCOUNT": ("", "Unique share of summed promotion views; scales reach."),
+    "REACH_FOLLOWER_ELASTICITY": (YOUNIVERSE, "Slope b of typical views per post on followers; typical reach and so the conversion prior."),
+    "REACH_REF_FOLLOWERS": ("", "Reference size F_ref of the typical-views curve."),
+    "REACH_REF_VIEWS_PER_FOLLOWER": ("YouNiverse medians as an upper bound (comment)", "Level of the typical-views curve at F_ref; typical reach and so the conversion prior."),
+    "REACH_SIGMA_FALLBACK": ("", "Spread of 30-day reach when the profile gives no view variability."),
+    "REACH_SIGMA_BOUNDS": ("", "Clamp on the reach spread."),
+    "REACH_SOURCES": ("", "Allowed reach sources."),
+    "REACH_SOURCE": ("", "Default reach source (own posts when enough, else profile averages)."),
+    "MIN_POSTS_FOR_REACH_FIT": ("", "Posts needed before the creator's own posts set reach."),
+    "POST_TAGS_EXCLUDED_FROM_REACH": ("", "Post tags left out of the reach fit."),
+    "PROMO_VIEW_CORRELATION": ("", "How volatile the whole campaign is relative to one post; width of the band."),
+    "SEGMENT_RELEVANCE_FACTOR": ("", "Segment multiplier = share x this; a product's effective reach."),
+    "SEGMENT_SHARE_FLOOR": ("", "Lowest segment share, so a niche product is never zeroed."),
+    "INTENT_HALF_LIFE_DAYS": ("", "Weighting of recent posts in the intent signal (reported, not ranked)."),
+    # Conversion
+    "INTERPOLATE_TIERS": ("", "Smooth interpolation between tier midpoints instead of steps."),
+    "TIER_CONVERSION_ADJUSTMENT": ("Tuned to Stan tier means", "Per-tier factor on the conversion prior, backed out by calibration."),
+    "TIER_TYPICAL_MONTHLY_REACH": ("", "Display only: typical 30-day reach at each tier midpoint."),
+    "PRICE_ELASTICITY": ("", "How conversion falls as price rises above the $67 anchor."),
+    "PRICE_MULTIPLIER_CLIP": ("Range of Stan's per-sale averages", "Bounds of the price multiplier."),
+    "FORMAT_DEMAND_EXPONENT": ("", "Share of Stan's unit-sales gap attributed to buyer demand."),
+    "FORMAT_CONVERSION_MULTIPLIER": (STAN, "Per-format conversion multiplier."),
+    "MULTIPLIER_CLIP": ("", "Bounds on the product of the stacked multipliers."),
+    "CLIPPED_MULTIPLIERS": ("", "Which multipliers sit under the stack clip."),
+    "PURCHASING_POWER": ("", "Switch: country-mix adjustment to conversion."),
+    "PURCHASING_POWER_WEIGHTS": ("None yet (comment says placeholders)", "Conversion weight per country tier."),
+    "COUNTRY_PURCHASING_TIER": ("", "Country to purchasing tier map."),
+    "PURCHASING_POWER_DEFAULT_TIER": ("", "Tier for unlisted countries and unknown audience share."),
+    "PURCHASING_POWER_REFERENCE": ("", "Index of the audiences behind Stan's averages."),
+    "PRIOR_PSEUDO_SALES": ("", "Strength of the conversion prior; weight on own sales history."),
+    "CREATOR_HETEROGENEITY": ("", "Switch: creator-level multiplier H in every draw."),
+    "CREATOR_SIGMA_H": ("Hecker 2023 ([link](https://frankhecker.com/2023/01/21/life-in-patreonia/)); Strauss, Yang and Mazzucato 2025, arXiv 2509.26523; Gumroad 2020 ([link](https://gumroad.com/blog/p/last-year-in-the-creator-economy))", "Spread of H: chance of no sale and width of every revenue band."),
+    "CREATOR_SIGMA_H_RANGE": ("As above", "Range of sigma_H in the stability check."),
+    "CONVERSION_BOUNDS": ("", "Bounds on the conversion mean."),
+    "CALIBRATION_FOLLOWER_RANGE": ("", "Follower spread of the synthetic population per tier."),
+    "CALIBRATION_VIEW_RATE": ("", "Display only: typical views per follower at the tier midpoints."),
+    "CALIBRATION_VIEW_RATE_SIGMA": ("", "Creator-to-creator spread of views per follower in the population."),
+    "CALIBRATION_PRODUCT_MIX": (STAN, "Format mix of the synthetic population."),
+    "CALIBRATION_SEGMENT_SHARE_BETA": ("", "Segment shares in the population."),
+    "CALIBRATION_FIT_BETA": ("", "Fit scores in the population."),
+    "CALIBRATION_HOURS_RANGE": ("", "Hours per week in the population (meeting cap only)."),
+    "CALIBRATION_TOLERANCE": ("", "Pass mark for the calibration table."),
+    "CALIBRATION_CREATORS_PER_TIER": ("", "Size of the synthetic population per tier."),
+    # Fit and factors
+    "FIT_MULTIPLIER_RANGE": ("", "Conversion multiplier at fit 0 and fit 1."),
+    "FIT_SD_DEFAULT": ("", "Uncertainty of a fit score given as a single number."),
+    "FIT_SD_MAX_SHARE": ("", "Cap on the fit sd so the beta stays single-peaked."),
+    "FIT_SHRINKAGE": (SMITH, "Switch: shrink fit scores toward the candidate mean."),
+    "FIT_SHRINK_MIN_GROUP": ("", "Candidates of one format needed to shrink within the format."),
+    "FIT_SHRINK_FALLBACK": ("Own noise experiment (comment)", "Shrinkage target when the format group is small."),
+    "FIT_NEUTRAL": ("", "Neutral fit score; shrink target for a single candidate."),
+    "FIT_SHRINK_TAU_FLOOR": ("", "Floor on the true spread of fit; sets the minimum shrink weight."),
+    "EXPERTISE_LOADING": ("Dawes 1979; Zhang et al. 2024; Biswas, Biswas and Das 2006; Chiu et al. 2021", "How much each format's fit moves with expertise and credibility."),
+    "FACTOR_PRIOR_MEAN": ("", "Prior mean of the expertise and credibility factors."),
+    "FACTOR_PRIOR_SD": ("", "Prior sd of those factors (weak, so evidence dominates)."),
+    "EXPERIENCE_FIT_SHIFT": ("", "Largest move of a fit score from the factors at full loading."),
+    "FIT_SPREAD_WARNING": ("", "Spread of fit scores below which the output warns."),
+    # Experience
+    "EXPERIENCE": ("", "Switch: experience entries move fit scores."),
+    "EXPERIENCE_RELEVANCE": ("", "Weight R of an entry by relevance to the product."),
+    "EXPERIENCE_RELEVANCE_DEFAULT": ("", "Relevance when the profile gives no judgement."),
+    "SENIORITY_BASE": ("O*NET Job Zones", "Seniority S at job zone 1."),
+    "SENIORITY_STEP": ("O*NET Job Zones", "Seniority added per job zone."),
+    "TENURE_SCALE_YEARS": ("Lagakos, Moll, Porzio, Qian and Schoellman 2018, JPE 126(2)", "Curvature of the tenure curve f(t)."),
+    "TENURE_CAP_YEARS": ("Lagakos et al. 2018 (shape)", "Years at which tenure stops adding."),
+    "RECENCY_HALF_LIFE_YEARS": ("Koren 2009, KDD", "How fast a past role's weight decays."),
+    "VERIFICATION_WEIGHT": ("Agrawal, Lacetera and Lyons 2013; Kassi and Lehdonvirta 2019; Athey and Palikot 2024", "Weight V of claimed, linked and verified entries."),
+    "VERIFICATION_SD": ("", "Noise each verification level carries into the factor scores."),
+    "OUTCOME_SLOPE": ("", "Gain per log quantified outcome."),
+    "OUTCOME_CAP": ("", "Cap on the outcome weight O."),
+    "MERGE_CAREERS": ("", "Switch: merge consecutive same-topic entries into one career."),
+    "CAREER_MERGE_GAP_YEARS": ("", "Largest gap between roles that still chains a career."),
+    # Warm network
+    "WARM_NETWORK": ("", "Switch: warm conversion and direct outreach."),
+    "WARM_CONVERSION_MULTIPLIER": ("Schmitt, Skiera and Van den Bulte 2011, J. Marketing 75(1); Trusov, Bucklin and Pauwels 2009, J. Marketing 73(5)", "Conversion of a viewer who knows the creator, relative to a cold one."),
+    "OUTREACH_PURCHASE_RATE": ("None yet (comment)", "Expected sales per directly messaged contact."),
+    # Budget and hours
+    "WEEKS_PER_MONTH": ("", "Hours budget = hours per week x this; meeting capacity."),
+    "CALLS_PER_HOUR": ("", "Meeting capacity per available hour."),
+    "BUILD_HOURS": ("", "Hours to build and launch each format; the budget rule and revenue per hour."),
+    "HOURS_PER_SALE": ("", "Delivery hours per sale; the budget rule and revenue per hour."),
+    # Simulation and ranking
+    "N_DRAWS": ("", "Monte Carlo draws per product."),
+    "FAN_DAYS": ("", "Launch window length in days."),
+    "FAN_DECAY_TAU_DAYS": ("", "How front-loaded sales are over the window (fan chart)."),
+    "RANKING_METRICS": ("", "Allowed ranking metrics."),
+    "RANKING_METRIC": ("", "Default ranking: chance of at least one sale."),
+    "RANKING_NEAR_TIE": ("", "Gap in P(first sale) treated as a tie, then ordered by expected revenue."),
+    "BUDGET_BINDS": ("", "Switch: products within the hours budget rank first."),
+    "RESIMULATE_TOP_N": (SMITH, "Products re-simulated on a fresh stream for the headline figures."),
+    "KELLY_FRACTION": ("", "How far the time split moves from even toward full Kelly."),
+    "KELLY_CAP": ("", "Largest share of time for one product in a pair."),
+    "THOMPSON_PRIOR_CLICK_RATE": ("", "Starting click rate when the launch conversion is split into two stages."),
+    "THOMPSON_MAX_PRIOR_VIEWS": ("", "Most pseudo-views of belief per arm at the start."),
+    "THOMPSON_MAX_PRIOR_PURCHASE_RATE": ("", "Cap on purchase-given-click at the start."),
+    "STABILITY": ("", "Switch: run the rank stability check."),
+    "STABILITY_RUNS": ("", "Reruns in the stability check."),
+    "STABILITY_LOADING_CONCENTRATION": ("", "Dirichlet concentration for the expertise loadings in the check."),
+    "STABILITY_EXPERIENCE_RANGE": ("", "Plus or minus range for experience parameters in the check."),
+    "STABILITY_GRID_POINTS": ("", "Points per parameter in the one-at-a-time sweep."),
+    "STABILITY_DRAWS": ("", "Draws per product reused by the check."),
+}
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+def load_values(path: Path) -> Dict[str, Any]:
+    spec = importlib.util.spec_from_file_location("_priors_for_docs", str(path))
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules[spec.name] = module  # dataclasses look the module up while it loads
+    try:
+        spec.loader.exec_module(module)  # priors.py imports only the standard library
+    finally:
+        sys.modules.pop(spec.name, None)
+    return vars(module)
+
+
+def parse_parameters(path: Path) -> List[Dict[str, Any]]:
+    """Module-level UPPER_CASE assignments, in order, with section and comment."""
+    source = path.read_text(encoding="utf-8")
+    lines = source.splitlines()
+    tree = ast.parse(source)
+
+    # Section headers: a "# ---" line, a "# NAME" line, a "# ---" line.
+    sections: List[Tuple[int, str]] = []
+    for i in range(1, len(lines) - 1):
+        if lines[i - 1].startswith("# ---") and lines[i + 1].startswith("# ---") and lines[i].startswith("# "):
+            name = re.sub(r"\s*\(.*\)\s*$", "", lines[i][2:].strip())
+            sections.append((i + 1, name))  # 1-based line of the name
+
+    def section_at(lineno: int) -> str:
+        current = ""
+        for start, name in sections:
+            if start < lineno:
+                current = name
+        return current
+
+    def comment_above(lineno: int) -> Tuple[str, bool]:
+        """Comment block directly above a line; True if a blank line or code
+        separates it from the previous statement (a fresh block)."""
+        i = lineno - 2
+        block: List[str] = []
+        while i >= 0 and lines[i].startswith("#") and not lines[i].startswith("# ---"):
+            block.append(lines[i].lstrip("#").strip())
+            i -= 1
+        block.reverse()
+        fresh = bool(block) or (i >= 0 and lines[i].strip() == "")
+        return " ".join(b for b in block if b), fresh
+
+    params: List[Dict[str, Any]] = []
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        else:
+            continue
+        if not name.isupper() or name in SKIP:
+            continue
+        comment, fresh = comment_above(node.lineno)
+        params.append({"name": name, "line": node.lineno, "section": section_at(node.lineno),
+                       "own_comment": comment, "fresh": fresh})
+
+    # A parameter with no comment of its own that directly follows another
+    # (no blank line) shares that parameter's comment. A comment that says
+    # "all settings below" governs the rest of its section.
+    sticky: Dict[str, str] = {}
+    previous: Optional[Dict[str, Any]] = None
+    for p in params:
+        governing = p["own_comment"]
+        if not governing and previous is not None and not p["fresh"] and previous["section"] == p["section"]:
+            governing = previous["governing"]
+        if p["section"] in sticky:
+            governing = (governing + " " + sticky[p["section"]]).strip()
+        if re.search(r"all settings below", p["own_comment"]):
+            m = re.search(r"(ASSUMPTION[^.]*all settings below[^.]*\.)", p["own_comment"])
+            sticky[p["section"]] = m.group(1) if m else "ASSUMPTION"
+        p["governing"] = governing
+        previous = p
+    return params
+
+
+def classify(p: Dict[str, Any]) -> str:
+    for status, comment_re, name_re in STATUS_RULES:
+        if comment_re and not re.search(comment_re, p["governing"]):
+            continue
+        if name_re and not (re.search(name_re, p["name"]) and p["section"] == "STAN DATA"):
+            continue
+        return status
+    return STATUS_UNCLEAR
+
+
+def stage_of(p: Dict[str, Any]) -> str:
+    for prefix, stage in NAME_STAGE:
+        if p["name"].startswith(prefix):
+            return stage
+    return SECTION_STAGE.get(p["section"], "Unassigned")
+
+
+def stability_ranges(path: Path, values: Dict[str, Any]) -> Dict[str, str]:
+    """Constant name -> the range the rank stability check draws from."""
+    if not path.exists():
+        return {}
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    spread = float(values.get("STABILITY_EXPERIENCE_RANGE", 0.0))
+    out: Dict[str, str] = {}
+
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name) and target.id == "SCALAR_PARAMETERS":
+                for field, key in ast.literal_eval(node.value):
+                    const = field.upper()
+                    value = values.get(const)
+                    if key is None and isinstance(value, (int, float)):
+                        text = "%s to %s (x %g to %g)" % (_num(value * (1 - spread)), _num(value * (1 + spread)), 1 - spread, 1 + spread)
+                        out[const] = text
+                    elif isinstance(value, dict):
+                        part = "%s %s to %s" % (key, _num(value[key] * (1 - spread)), _num(value[key] * (1 + spread)))
+                        out[const] = (out[const] + "; " + part) if const in out else part
+        if isinstance(node, ast.FunctionDef) and node.name == "ranged_parameters":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Attribute) and sub.attr.endswith("_range"):
+                    const_range = sub.attr.upper()
+                    base = sub.attr[: -len("_range")].upper()
+                    rng = values.get(const_range)
+                    if rng:
+                        out[base] = "%s to %s (uniform)" % (_num(rng[0]), _num(rng[1]))
+                        out[const_range] = "used as the range for %s" % base
+    if "dirichlet" in source and "expertise_loading" in source:
+        out["EXPERTISE_LOADING"] = "Dirichlet centred on these weights, concentration %s, total kept" % _num(
+            values.get("STABILITY_LOADING_CONCENTRATION", 0))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Formatting
+# ---------------------------------------------------------------------------
+
+def _num(v: Any) -> str:
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, int):
+        return "{:,}".format(v)
+    if isinstance(v, float):
+        if v != 0 and (abs(v) < 1e-3 or abs(v) >= 1e6):
+            return "{:.3g}".format(v)
+        if v == int(v) and abs(v) >= 1000:
+            return "{:,}".format(int(v))
+        return "{:.4g}".format(v)
+    return str(v)
+
+
+def fmt_tiers(v: Any) -> str:
+    """TIERS: (key, label, min, max) rows as "label: min to max"."""
+    return "; ".join("%s: %s to %s" % (row[1], _num(row[2]), _num(row[3])) if row[3] is not None
+                     else "%s: %s and up" % (row[1], _num(row[2])) for row in v)
+
+
+def fmt_value(v: Any, limit: int = 160, name: str = "") -> str:
+    if name == "TIERS":
+        return fmt_tiers(v)
+    if isinstance(v, dict):
+        text = ", ".join("%s: %s" % (k, fmt_value(x)) for k, x in v.items())
+    elif isinstance(v, tuple):
+        if v and all(isinstance(x, tuple) for x in v):
+            text = "; ".join(" ".join(_num(y) if not isinstance(y, str) else y for y in x if y is not None) for x in v)
+        else:
+            text = "(" + ", ".join(fmt_value(x) for x in v) + ")"
+    else:
+        text = _num(v)
+    if len(text) > limit:
+        n = len(v) if hasattr(v, "__len__") else 0
+        text = text[:limit].rsplit(",", 1)[0] + ", ... (%d entries)" % n
+    return text
+
+
+def cell(text: str) -> str:
+    return text.replace("|", "/").replace("\n", " ")
+
+
+def first_sentence(comment: str) -> str:
+    text = re.sub(r"^(ASSUMPTION[^:]*:|SOURCED[^:]*:|EXTRAPOLATED[^:]*:)\s*", "", comment)
+    m = re.match(r"(.+?\.)(\s|$)", text)
+    return (m.group(1) if m else text)[:140]
+
+
+# ---------------------------------------------------------------------------
+
+HEADER = """# Assumptions register
+
+No published study links creator signals (followers, views, experience, an interview) to the probability of a first sale. So the engine has no fitted model to borrow: every weight in it is either taken from a published source on a nearby question or is a prior we chose and labelled. This register lists every parameter in [model/priors.py](../model/priors.py), where it comes from, and how far the rank stability check moves it. The validation loop is the launch itself: after launch, Thompson sampling updates each product's conversion from real clicks and sales, and those results are what will confirm or correct these priors.
+
+Generated by `python3 docs/make_assumptions.py` from the engine source (engine {version}). Do not edit by hand: change `model/priors.py` and rerun.
+
+**Status** is set by fixed rules from the marker in each parameter's comment in `priors.py`, never by judgement:
+
+| Status | Rule |
+|---|---|
+| measured | Estimated by this project from public data; the comment points to `validation/`. |
+| sourced | Taken from a published source: marked `SOURCED` (value, range or shape), or a published Stan figure. |
+| sourced + assumption | Marked both: for example a sourced shape applied to a new setting by assumption. |
+| secondary source | Marked `EXTRAPOLATED`: sourced from a study of a different setting. |
+| assumption | Marked `ASSUMPTION`: our own choice. Many cite sources that informed it; those appear in the source column. |
+| derived (not an input) | Computed from other parameters; shown for reference. |
+| numerical guard | A bound that keeps the maths well-defined, not a modelling belief. |
+| status unclear | The comment carries none of these markers. |
+
+**Range in stability check** comes from `model/stability.py`: the expertise loadings get a Dirichlet draw, the listed experience parameters a uniform factor of {lo:g} to {hi:g}, and sigma_H its own range. Everything else is held fixed in that check.
+"""
+
+
+def build(values: Dict[str, Any]) -> Tuple[str, List[str], List[str]]:
+    params = parse_parameters(PRIORS)
+    ranges = stability_ranges(STABILITY, values)
+    by_stage: Dict[str, List[Dict[str, Any]]] = {s: [] for s in STAGES}
+    unclear: List[str] = []
+    uncurated: List[str] = []
+    for p in params:
+        p["status"] = classify(p)
+        p["stage"] = stage_of(p)
+        by_stage.setdefault(p["stage"], []).append(p)
+        if p["status"] == STATUS_UNCLEAR:
+            unclear.append(p["name"])
+        if p["name"] not in CURATED:
+            uncurated.append(p["name"])
+
+    spread = float(values.get("STABILITY_EXPERIENCE_RANGE", 0.0))
+    out = [HEADER.format(version=values.get("MODEL_VERSION", "?"), lo=1 - spread, hi=1 + spread)]
+    counts: Dict[str, int] = {}
+    for p in params:
+        counts[p["status"]] = counts.get(p["status"], 0) + 1
+    out.append("**Totals:** %d parameters. %s.\n" % (
+        len(params), ", ".join("%s %d" % (k, v) for k, v in sorted(counts.items(), key=lambda kv: -kv[1]))))
+
+    for stage, rows in by_stage.items():
+        if not rows:
+            continue
+        out.append("## %s\n" % stage)
+        out.append("| Parameter | Value | Range in stability check | Status | Source | What it affects |")
+        out.append("|---|---|---|---|---|---|")
+        for p in rows:
+            source, affects = CURATED.get(p["name"], ("", "(from comment) " + first_sentence(p["governing"])))
+            out.append("| `%s` | %s | %s | %s | %s | %s |" % (
+                p["name"], cell(fmt_value(values.get(p["name"]), name=p["name"])), cell(ranges.get(p["name"], "fixed")),
+                p["status"], cell(source or "none cited"), cell(affects)))
+        out.append("")
+
+    if unclear:
+        out.append("## Status unclear\n")
+        out.append("These parameters carry no status marker in `priors.py`. Most are switches or run settings rather than beliefs about the world; marking them in the source will move them into a status above.\n")
+        out.append(", ".join("`%s`" % n for n in unclear) + "\n")
+    return "\n".join(out), unclear, uncurated
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="exit 1 if docs/ASSUMPTIONS.md is out of date")
+    args = ap.parse_args(argv)
+    values = load_values(PRIORS)
+    text, unclear, uncurated = build(values)
+    if uncurated:
+        print("No curated source or effect text yet (fell back to the comment): " + ", ".join(uncurated), file=sys.stderr)
+    if args.check:
+        current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
+        if current != text:
+            print("docs/ASSUMPTIONS.md is out of date: run python3 docs/make_assumptions.py", file=sys.stderr)
+            return 1
+        return 0
+    OUT.write_text(text, encoding="utf-8")
+    print("wrote %s: %d status unclear" % (OUT.relative_to(REPO), len(unclear)))
+    if unclear:
+        print("status unclear: " + ", ".join(unclear))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

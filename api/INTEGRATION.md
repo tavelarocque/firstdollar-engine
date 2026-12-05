@@ -28,7 +28,7 @@ Copy-paste examples are in [client_example.sh](client_example.sh). Browser calls
 |---|---|
 | `tickets` | One per candidate product, best first: price, revenue range, chance of a first sale, hours, and `fan_chart` data. |
 | `tickets[].drivers` | Per ticket: the waterfall from the base conversion rate to the product's final rate (fit, format, price, segment and so on). |
-| `stability` | Not in engine 0.7.0 output. If the engine adds it, it comes through unchanged. |
+| `stability` | How robust the ranking is: the chance #1 stays #1 when the experience assumptions are perturbed, the mean Kendall tau of the full ranking, and the single parameter that flips #1 most often. Null when the check is switched off. |
 | `warnings` | Problems with the profile that did not stop the run (for example, a product with no target segment). Show these to the creator. |
 | `missing_fields` | Fields the profile marked `"missing"` (data the creator doesn't have). The run still works and uses defaults for them. |
 | `conversion_basis` | `prior_only` (no sales history yet) or `prior_and_own_sales`, with `conversion_note` as one display line. |
