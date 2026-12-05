@@ -41,6 +41,7 @@ STAGES = [
     "Warm network",
     "Budget and hours",
     "Simulation and ranking",
+    "Decision surface",
 ]
 
 # Section header in priors.py -> stage.
@@ -59,6 +60,7 @@ SECTION_STAGE = {
     "THOMPSON SAMPLING": "Simulation and ranking",
     "CALIBRATION POPULATION": "Conversion",
     "LAUNCH TIMELINE AND SANITY BAND": "Simulation and ranking",
+    "DECISION SURFACE": "Decision surface",
 }
 
 # Name prefixes that belong to a different stage than their section.
@@ -76,6 +78,10 @@ SKIP = {"MODEL_VERSION", "STAN_SOURCE_URL", "CAVEATS", "DEFAULT_CONFIG"}
 # Status rules, applied in order to the comment that governs a parameter.
 # (status, regex the comment must match, regex the parameter name must match)
 STATUS_RULES: List[Tuple[str, str, str]] = [
+    # "DERIVED / ANALOGUE": an input worked out from a study of a different
+    # setting, so a secondary source; plain "DERIVED" is computed from other
+    # parameters.
+    ("secondary source", r"\bDERIVED / ANALOGUE\b", r""),
     ("derived (not an input)", r"\bDERIVED\b|Resulting multipliers", r""),
     ("numerical guard", r"[Nn]umerical guard", r""),
     ("setting", r"\bSETTING\b", r""),
@@ -92,6 +98,13 @@ STATUS_UNCLEAR = "status unclear"
 STAN = "Stan, State of the Creator Economy 2026 ([link](https://stan.store/blog/state-of-the-creator-economy))"
 YOUNIVERSE = "Ribeiro and West 2021, YouNiverse, ICWSM; measured in [validation/](../validation/README.md)"
 SMITH = "Smith and Winkler 2006, The Optimizer's Curse, Management Science 52(3)"
+OUTREACH_SRC = (
+    "Bracketed, not measured: broadcast asks about 1 to 5% (Scharf and Smith 2016, CESifo WP 5952, "
+    "[link](https://www.ifo.de/DocDL/cesifo1_wp5952.pdf)); personal one-to-one asks about 10 to 15% "
+    "(Aral and Walker 2011, Management Science, "
+    "[link](https://pdodds.w3.uvm.edu/teaching/courses/2009-08UVM-300/docs/others/2011/aral2011a.pdf); "
+    "DellaVigna, List and Malmendier, NBER WP 15629, [link](https://www.nber.org/papers/w15629.pdf))"
+)
 
 # Curated short source (only where the comment cites one) and "what it affects".
 CURATED: Dict[str, Tuple[str, str]] = {
@@ -135,10 +148,13 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "COUNTRY_PURCHASING_TIER": ("", "Country to purchasing tier map."),
     "PURCHASING_POWER_DEFAULT_TIER": ("", "Tier for unlisted countries and unknown audience share."),
     "PURCHASING_POWER_REFERENCE": ("", "Index of the audiences behind Stan's averages."),
+    "CONVERSION_MIN_FOLLOWERS": ("", "Follower count below which the base conversion per promo impression is held flat (about 316); creators with tiny or no audiences."),
     "PRIOR_PSEUDO_SALES": ("", "Strength of the conversion prior; weight on own sales history."),
     "CREATOR_HETEROGENEITY": ("", "Switch: creator-level multiplier H in every draw."),
     "CREATOR_SIGMA_H": ("Hecker 2023 ([link](https://frankhecker.com/2023/01/21/life-in-patreonia/)); Strauss, Yang and Mazzucato 2025, arXiv 2509.26523; Gumroad 2020 ([link](https://gumroad.com/blog/p/last-year-in-the-creator-economy))", "Spread of H: chance of no sale and width of every revenue band."),
     "CREATOR_SIGMA_H_RANGE": ("As above", "Range of sigma_H in the stability check."),
+    "CREATOR_SIGMA_WARM": ("Scharf and Smith 2016, CESifo WP 5952 ([link](https://www.ifo.de/DocDL/cesifo1_wp5952.pdf)): JustGiving donations per page, mean / median 1.6", "Spread of the creator multiplier on direct outreach sales (same draw as sigma_H, smaller spread)."),
+    "CREATOR_SIGMA_WARM_RANGE": ("As above", "Range of sigma_warm in the stability check."),
     "CONVERSION_BOUNDS": ("", "Bounds on the conversion mean."),
     "CALIBRATION_FOLLOWER_RANGE": ("", "Follower spread of the synthetic population per tier."),
     "CALIBRATION_VIEW_RATE": ("", "Display only: typical views per follower at the tier midpoints."),
@@ -181,11 +197,20 @@ CURATED: Dict[str, Tuple[str, str]] = {
     # Warm network
     "WARM_NETWORK": ("", "Switch: warm conversion and direct outreach."),
     "WARM_CONVERSION_MULTIPLIER": ("Schmitt, Skiera and Van den Bulte 2011, J. Marketing 75(1); Trusov, Bucklin and Pauwels 2009, J. Marketing 73(5)", "Conversion of a viewer who knows the creator, relative to a cold one."),
-    "OUTREACH_PURCHASE_RATE": ("None yet (comment)", "Expected sales per directly messaged contact."),
+    "OUTREACH_RATE_LOW_PRICE": (OUTREACH_SRC, "Share of tie-weighted contacts messaged directly who buy a product up to $39 (5%, the central value inside the bracket); outreach sales and the chance of a first sale."),
+    "OUTREACH_RATE_LOW_PRICE_RANGE": ("As above", "Range of that rate in the stability check (log scale, median at 5%)."),
+    "OUTREACH_RATE_HIGH_PRICE": ("Slope to $99 is an assumption; direction from DiMaggio and Louch 1998, ASR 63(5) (price talk with friends is awkward); magnitude not measured", "Outreach rate from $99 up (2.5%), and so the log-linear slope between $39 and $99."),
+    "OUTREACH_RATE_HIGH_PRICE_RANGE": ("As above", "Range of that rate in the stability check (log scale, median at 2.5%)."),
+    "OUTREACH_RATE_CALL": ("Assumption: a booked hour asks more of a friend than a download", "Outreach rate for 1:1 calls at any price (2%)."),
+    "OUTREACH_RATE_CALL_RANGE": ("As above", "Range of the call rate in the stability check (log scale, median at 2%)."),
+    "OUTREACH_LOW_PRICE": ("", "Price up to which the low-price outreach rate applies."),
+    "OUTREACH_HIGH_PRICE": ("", "Price from which the high-price outreach rate applies."),
+    "OUTREACH_TIE_MULTIPLIER": ("Assumption; direction from Brown and Reingen 1987, J. Consumer Research 14(3), and Bapna et al. 2017, MIS Quarterly 41(1) (stronger ties more influential); magnitudes not measured", "Outreach weight of a close contact (x2), an acquaintance (x0.5) and an unspecified contact (x1)."),
+    "OUTREACH_KEY_ASSUMPTION_SHARE": ("", "Share of #1's expected sales from direct outreach at which the outreach rate is flagged as the key assumption."),
     # Budget and hours
     "WEEKS_PER_MONTH": ("", "Hours budget = hours per week x this; meeting capacity."),
     "CALLS_PER_HOUR": ("", "Meeting capacity per available hour."),
-    "DOWNLOAD_HOURS": ("Orbit Media 2026 blogger survey (guide); rule of thumb (template)", "Creation hours for a download, by kind (guide or template); the budget rule and revenue per hour."),
+    "DOWNLOAD_HOURS": ("Guide, short-guide case: Orbit Media 2026 blogger survey (n = 1,042, self-reported), about 390 words an hour, so about 12.8 h for 5,000 words ([link](https://www.orbitmedia.com/blog/blogging-statistics/)). Template: rule of thumb", "Creation hours for a download, by kind (guide or template); the budget rule and revenue per hour."),
     "DOWNLOAD_HOURS_RANGE": ("As above", "Range of download hours in the stability check."),
     "DOWNLOAD_KIND_DEFAULT": ("", "Download kind used when the profile does not say."),
     "WEBINAR_HOURS_PER_SESSION": ("TwentyThree, State of Webinars 2026", "Creation hours per 60-minute webinar session."),
@@ -199,7 +224,7 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "COMMUNITY_WEEKLY_HOURS_RANGE": ("As above", "Range of weekly community hours in the stability check."),
     "MEETING_PREP_HOURS": ("None cited", "Prep and admin hours per call booking; with the call itself, caps meeting sales at the bookings the hours budget holds."),
     "AI_ASSISTED": ("", "Switch: the creator uses AI writing tools, which cuts the writing and graphics share of creation hours (off by default; on in the demo)."),
-    "AI_WRITING_CUT": ("Noy and Zhang 2023, Science; ATD 2025 survey; Tucker 2025", "Share of writing and graphics hours saved with AI writing tools (the 30% is an assumption)."),
+    "AI_WRITING_CUT": ("Noy and Zhang 2023, Science (RCT, n = 453, 40% less time on writing, [link](https://conference.nber.org/conf_papers/f184551.pdf)); Dell'Acqua et al. 2023 (BCG field experiment, 758 consultants, 25% faster inside the AI frontier); ATD 2025 survey; Tucker 2025", "Share of writing and graphics hours saved with AI writing tools (the 30% is an assumption)."),
     "AI_WRITING_CUT_RANGE": ("As above", "Range of the AI cut in the stability check."),
     "AI_WRITING_SHARE": ("Tucker 2025 (course: 0.6 x 30% = 18%)", "Writing and graphics share of each format's creation hours, the part the AI cut applies to; live delivery and recording are never cut."),
     # Simulation and ranking
@@ -229,6 +254,12 @@ CURATED: Dict[str, Tuple[str, str]] = {
     "STABILITY_EXPERIENCE_RANGE": ("", "Plus or minus range for experience parameters in the check."),
     "STABILITY_GRID_POINTS": ("", "Points per parameter in the one-at-a-time sweep."),
     "STABILITY_DRAWS": ("", "Draws per product reused by the check."),
+    # Decision surface
+    "SURFACE": ("", "Switch: the price x reach grid for the #1 product (report only, not used in the ranking)."),
+    "SURFACE_POINTS": ("", "Grid points along each axis."),
+    "SURFACE_DRAWS": ("", "Monte Carlo draws per price point of the grid."),
+    "SURFACE_SPAN": ("", "Span of both axes around the current price and reach (0.25x to 4x)."),
+    "SURFACE_PRICE_CLAMP": ("", "Lowest and highest price on the grid."),
 }
 
 
@@ -339,6 +370,15 @@ def stage_of(p: Dict[str, Any]) -> str:
     return SECTION_STAGE.get(p["section"], "Unassigned")
 
 
+def target_of(node: ast.AST) -> Optional[ast.AST]:
+    """The assigned name of a module-level assignment, else None."""
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        return node.targets[0]
+    if isinstance(node, ast.AnnAssign):
+        return node.target
+    return None
+
+
 def stability_ranges(path: Path, values: Dict[str, Any]) -> Dict[str, str]:
     """Constant name -> the range the rank stability check draws from."""
     if not path.exists():
@@ -361,6 +401,15 @@ def stability_ranges(path: Path, values: Dict[str, Any]) -> Dict[str, str]:
                     elif isinstance(value, dict):
                         part = "%s %s to %s" % (key, _num(value[key] * (1 - spread)), _num(value[key] * (1 + spread)))
                         out[const] = (out[const] + "; " + part) if const in out else part
+        if isinstance(target_of(node), ast.Name) and target_of(node).id == "LOG_RANGED":
+            # Drawn by name (getattr(config, name + "_range")), on a log scale
+            # with the median at the central value.
+            for field in ast.literal_eval(node.value):
+                rng = values.get(field.upper() + "_RANGE")
+                if rng:
+                    out[field.upper()] = "%s to %s (log scale, median at %s)" % (
+                        _num(rng[0]), _num(rng[1]), _num(values.get(field.upper())))
+                    out[field.upper() + "_RANGE"] = "used as the range for %s" % field.upper()
         if isinstance(node, ast.FunctionDef) and node.name == "ranged_parameters":
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Attribute) and sub.attr.endswith("_range"):
@@ -445,7 +494,7 @@ Generated by `python3 docs/make_assumptions.py` from the engine source (engine {
 |---|---|
 | measured | Estimated by this project from public data; the comment points to `validation/`. |
 | sourced | Taken from a published source: marked `SOURCED` (value, range or shape), or a published Stan figure. |
-| secondary source | Marked `EXTRAPOLATED`: sourced from a study of a different setting. |
+| secondary source | Marked `EXTRAPOLATED` or `DERIVED / ANALOGUE`: sourced from, or worked out from, a study of a different setting. |
 | a + b | The comment carries more than one of `SOURCED`, `EXTRAPOLATED` and `ASSUMPTION`, for example a sourced day-1 share with the rest of the curve assumed. All of them are listed. |
 | assumption | Marked `ASSUMPTION`: our own choice. Many cite sources that informed it; those appear in the source column. |
 | setting | Marked `SETTING`: a switch or run setting, not a belief about the world. |
@@ -453,7 +502,7 @@ Generated by `python3 docs/make_assumptions.py` from the engine source (engine {
 | numerical guard | A bound that keeps the maths well-defined, not a modelling belief. |
 | status unclear | The comment carries none of these markers. |
 
-**Range in stability check** comes from `model/stability.py`: the expertise loadings get a Dirichlet draw, the listed experience parameters a uniform factor of {lo:g} to {hi:g}, and sigma_H its own range. Everything else is held fixed in that check.
+**Range in stability check** comes from `model/stability.py`: the expertise loadings get a Dirichlet draw, the listed experience parameters a uniform factor of {lo:g} to {hi:g}, and the ranged parameters a draw over their own range (uniform, or on a log scale with the median at the central value for the outreach rates). Some ranged parameters vary only when they apply to the profile: creation hours for the formats among the candidates, the AI cut with `--ai-assisted`, the outreach rates and sigma_warm when there is a warm network with contacts, and the promo reach factor unless reach comes from the tier. Everything else is held fixed in that check.
 """
 
 

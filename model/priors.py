@@ -477,9 +477,9 @@ CREATOR_SIGMA_H_RANGE: Tuple[float, float] = (1.2, 2.0)
 # same (1 - w) narrows sigma_warm.
 
 # DERIVED / ANALOGUE: sigma_warm 1.0, the creator-level spread of sales to
-# contacts messaged directly. Scharf and Smith (2014), CESifo Working Paper
-# 4879, 39,238 JustGiving pages: a page collects on average 14.5 donations
-# against a median of 9, a mean / median ratio of about 1.6. For a lognormal
+# contacts messaged directly. Scharf and Smith (2016), CESifo Working Paper
+# 5952 (https://www.ifo.de/DocDL/cesifo1_wp5952.pdf), 39,238 JustGiving
+# pages: a page collects on average 14.5 donations against a median of 9, a mean / median ratio of about 1.6. For a lognormal
 # mean / median = exp(sigma^2 / 2), so sigma = sqrt(2 ln 1.6) = 0.97. Giving to
 # a friend's page stands in for buying a friend's product. Sensitivity range
 # 0.6 to 1.6 (up to the posts' sigma_H) in the rank stability check.
@@ -745,7 +745,8 @@ OUTREACH_HIGH_PRICE: float = 99.0
 # and acquaintances at 0.5x. Direction supported by Brown and Reingen (1987),
 # "Social Ties and Word-of-Mouth Referral Behavior", Journal of Consumer
 # Research 14(3), and Bapna et al. (2017), "Trust and the Strength of Ties in
-# Online Social Networks", both finding stronger ties more influential, and by
+# Online Social Networks: An Exploratory Field Experiment", MIS Quarterly
+# 41(1), both finding stronger ties more influential, and by
 # Meer (2011) above; the 2x and 0.5x magnitudes are not measured. Contacts
 # given only as reachable_contacts buy at the rate above (1x).
 OUTREACH_TIE_MULTIPLIER: Dict[str, float] = {"close": 2.0, "acquaintance": 0.5, "unspecified": 1.0}
