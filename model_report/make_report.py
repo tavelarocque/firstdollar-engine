@@ -1030,28 +1030,191 @@ def render_growth(audience, posts, signals=None, sources=None):
     )
 
 
+def _count(value):
+    return value if is_number(value) and value >= 0 else None
+
+
+def warm_network_of(report, profile):
+    """Contacts the creator can message, from the output then the profile, or None.
+
+    Returns {contacts, close, acquaintances, ties, rates}. close and acquaintances
+    are counts (None when the input gives no split), ties the engine's tie
+    multipliers, rates its outreach rate schedule (None when absent)."""
+    found = {}
+    for source in (dig(profile or {}, "warm_network"), report.get("warm_network")):
+        if isinstance(source, dict):
+            found.update(dict((k, v) for k, v in source.items() if v is not None))
+    contacts = _count(found.get("reachable_contacts"))
+    close = _count(found.get("close_contacts"))
+    acquaintances = _count(found.get("acquaintance_contacts"))
+    if contacts is None and (close or acquaintances):
+        contacts = (close or 0) + (acquaintances or 0)
+    if not contacts:
+        return None
+    if not (close or acquaintances):
+        close = acquaintances = None
+    ties = found.get("tie_multiplier") if isinstance(found.get("tie_multiplier"), dict) else {}
+    rates = found.get("outreach_rates") if isinstance(found.get("outreach_rates"), dict) else None
+    if rates is not None and not all(is_number(rates.get(k)) and rates.get(k) > 0
+                                     for k in ("up_to_low_price", "from_high_price", "low_price", "high_price")):
+        rates = None
+    flat = found.get("outreach_purchase_rate")
+    return {"contacts": contacts, "close": close, "acquaintances": acquaintances, "ties": ties,
+            "rates": rates, "flat": flat if is_number(flat) and flat > 0 else None}
+
+
+def outreach_rate_at(rates, price, product_type=None):
+    """The engine's assumed purchase rate per contact at this price: flat below the low price and above
+    the high price, log-linear in price between, the call rate for calls."""
+    if product_type == "meeting" and is_number(rates.get("call")):
+        return rates["call"]
+    low, high = rates["low_price"], rates["high_price"]
+    if price <= low or high <= low:
+        return rates["up_to_low_price"]
+    if price >= high:
+        return rates["from_high_price"]
+    t = (math.log(price) - math.log(low)) / (math.log(high) - math.log(low))
+    return math.exp(math.log(rates["up_to_low_price"]) * (1 - t) + math.log(rates["from_high_price"]) * t)
+
+
+def zero_audience(report, profile):
+    """True when the creator has 0 followers."""
+    followers = dig(report, "audience", "followers")
+    if not is_number(followers):
+        followers = dig(profile or {}, "audience", "followers")
+    if is_number(followers):
+        return followers <= 0
+    return False
+
+
+def channel_sales(ticket):
+    """(warm, social) expected sales for one ticket, or None when the engine does not split them."""
+    channels = ticket.get("channels")
+    if not isinstance(channels, dict):
+        return None
+    warm, social = channels.get("warm_expected_sales"), channels.get("social_expected_sales")
+    if not is_number(warm) or not is_number(social) or warm < 0 or social < 0:
+        return None
+    return warm, social
+
+
+def render_warm_cards(report, profile, zero):
+    """Warm network: who can be messaged, and the purchase rate per contact by price. [] when absent."""
+    warm = warm_network_of(report, profile)
+    if not warm:
+        return []
+    contacts = warm["contacts"]
+    split = ""
+    if warm["close"] is not None or warm["acquaintances"] is not None:
+        close, acquaintances = warm["close"] or 0, warm["acquaintances"] or 0
+        groups = [("Close", close, "close"), ("Acquaintances", acquaintances, "acquaintance"),
+                  ("Other contacts", max(contacts - close - acquaintances, 0), "unspecified")]
+        rows = []
+        for label, value, key in groups:
+            if not value:
+                continue
+            weight = warm["ties"].get(key)
+            tag = ' <i>%sx</i>' % ("%g" % weight) if is_number(weight) else ""
+            rows.append(
+                '<div class="drow"><span class="d-label">%s%s</span>'
+                '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
+                '<span class="d-val">%s</span></div>' % (label, tag, 100.0 * value / max(contacts, 1), fmt_int(value)))
+        split = '<div class="dgroup warm-split">%s</div>' % "".join(rows)
+    say = ('<div class="warm-say">No audience yet: every sale here comes from people you already know.</div>'
+           if zero else "")
+    rates = warm["rates"]
+    if rates:
+        call = (", %s for calls" % fmt_pct_fine(rates["call"])) if is_number(rates.get("call")) else ""
+        note = ('<div class="card-note">assumption: %s of contacts buy at %s or less, %s at %s or more%s</div>' % (
+            fmt_pct_fine(rates["up_to_low_price"]), fmt_price(rates["low_price"]),
+            fmt_pct_fine(rates["from_high_price"]), fmt_price(rates["high_price"]), call))
+    elif warm["flat"]:
+        note = ('<div class="card-note">assumption: %s of contacts buy an average product; '
+                'the rate moves with price and fit</div>' % fmt_pct_fine(warm["flat"]))
+    else:
+        note = ""
+    people = (
+        '<div class="card warm-card"><div class="card-title">Warm network<span>people the creator can message '
+        'directly</span></div><div class="warm-big"><b>%s</b> contacts you can message</div>%s%s%s</div>'
+    ) % (fmt_int(contacts), split, say, note)
+
+    # Purchase rate per contact, by price: the engine's schedule at each product's price, else the
+    # engine's warm-channel sales for the product over the contacts.
+    priced = []
+    feasible, _out = split_tickets(report.get("tickets") or [])
+    for ticket in feasible:
+        price = ticket.get("price")
+        if not is_number(price) or price <= 0:
+            continue
+        sales = channel_sales(ticket)
+        warm_sales = sales[0] if sales else ticket.get("outreach_expected_sales")
+        if rates:
+            rate = outreach_rate_at(rates, price, ticket.get("type"))
+        elif is_number(warm_sales):
+            rate = warm_sales / contacts
+        else:
+            continue
+        priced.append((price, ticket.get("name") or "", rate, warm_sales if is_number(warm_sales) else None))
+    priced.sort(key=lambda row: (row[0], row[1]))
+    cards = [(people, "minmax(0,1fr)")]
+    if priced:
+        top = max(row[2] for row in priced) or 1.0
+        rows = "".join(
+            '<div class="drow warm-rate"><span class="d-label" title="%s">%s <i>%s</i></span>'
+            '<span class="d-track"><span class="d-fill" style="width:%.1f%%"></span></span>'
+            '<span class="d-val">%s</span><span class="warm-sales">%s</span></div>' % (
+                esc(name), fmt_price(price), esc(name), 100.0 * rate / top, fmt_pct_fine(rate),
+                ("%s sales" % fmt_sales(sales)) if sales is not None else "")
+            for price, name, rate, sales in priced[:6])
+        cards.append((
+            '<div class="card warm-rates"><div class="card-title">Purchase rate per contact, by price'
+            '<span>%s</span></div>%s</div>' % (
+                "the assumed rate at each price, and the expected sales from outreach" if rates
+                else "expected sales from outreach over the contacts", rows),
+            "minmax(0,1.4fr)"))
+    return cards
+
+
+def fmt_pct_fine(value):
+    """A small share with one decimal below 10%: 2.6%, 0.8%."""
+    if not is_number(value):
+        return "n/a"
+    return ("%.1f%%" % (100 * value)) if value < 0.1 else fmt_pct(value)
+
+
 def render_asset(report, profile, present=False):
-    """The audience panel. Every card is optional; with no data the whole section is left out."""
+    """The audience panel. Every card is optional; with no data the whole section is left out.
+
+    With no audience (0 followers) the panel is the warm network instead: the people the
+    creator can message, and what each product is expected to sell to them."""
     audience = dict(report.get("audience") or {})
     if isinstance(profile, dict) and isinstance(profile.get("audience"), dict):
         audience.update(profile["audience"])
     signals = report.get("signals") if isinstance(report.get("signals"), dict) else None
     sources = report.get("sources") if isinstance(report.get("sources"), dict) else dig(profile, "sources")
-    posts = mark_excluded(parse_posts(audience), signals)
-    cards = [
-        (render_post_strip(posts, signals, sources), "minmax(0,1.55fr)"),
-        (render_demographics(audience, 3 if present else 5), "minmax(0,1fr)"),
-        (render_growth(audience, posts, signals, sources), "minmax(0,1fr)"),
-    ]
+    zero = zero_audience(report, profile)
+    if zero:
+        cards = render_warm_cards(report, profile, True)
+        if not cards:
+            return ""
+        title, hint = "The asset: warm network", "no audience yet, so the people the creator knows"
+    else:
+        posts = mark_excluded(parse_posts(audience), signals)
+        post_card = render_post_strip(posts, signals, sources)
+        first = [(post_card, "minmax(0,1.55fr)")] if post_card else render_warm_cards(report, profile, False)[:1]
+        cards = first + [
+            (render_demographics(audience, 3 if present else 5), "minmax(0,1fr)"),
+            (render_growth(audience, posts, signals, sources), "minmax(0,1fr)"),
+        ]
+        title, hint = "The asset: audience", "the creator's own analytics, platform aggregates only"
     cards = [(card, width) for card, width in cards if card]
     if not cards:
         return ""
     return (
         '<section class="block asset">'
-        '<div class="strip"><span>The asset: audience</span>'
-        '<span>the creator\'s own analytics, platform aggregates only</span></div>'
+        '<div class="strip"><span>%s</span><span>%s</span></div>'
         '<div class="asset-grid" style="grid-template-columns:%s">%s</div></section>'
-    ) % (" ".join(width for _card, width in cards), "".join(card for card, _width in cards))
+    ) % (esc(title), esc(hint), " ".join(width for _card, width in cards), "".join(card for card, _width in cards))
 
 
 # --------------------------------------------------------------------------
@@ -1305,6 +1468,29 @@ def render_table(report, charted_names, profile=None, rows_shown=None):
     )
 
 
+def render_channels(ticket):
+    """Warm vs social expected sales under the revenue figure: a split bar, or one label when one side is zero."""
+    sales = channel_sales(ticket)
+    if not sales:
+        return ""
+    warm, social = sales
+    if warm <= 0 and social <= 0:
+        return ""
+    if social <= 0:
+        return ('<div class="chan only warm" title="Every expected sale comes from people the creator messages">'
+                'warm network</div>')
+    if warm <= 0:
+        return '<div class="chan only" title="Every expected sale comes from the creator\'s posts">social posts</div>'
+    share = warm / (warm + social)
+    return (
+        '<div class="chan" title="Expected sales: %s from people you message, %s from your posts">'
+        '<span class="chan-bar"><span class="chan-warm" style="width:%.1f%%"></span></span>'
+        '<span class="chan-text"><span class="chan-w"><b>%s</b> warm</span><span class="chan-dot"> &middot; </span>'
+        '<span class="chan-s"><b>%s</b> social</span></span>'
+        '<span class="chan-share"><b>%s</b> warm</span></div>'
+    ) % (fmt_sales(warm), fmt_sales(social), 100.0 * share, fmt_sales(warm), fmt_sales(social), fmt_pct(share))
+
+
 def _more_row(hidden, columns):
     """One row naming the feasible products the table leaves out, with their chance of a first sale."""
     parts = []
@@ -1406,7 +1592,7 @@ def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_h
         mean_html = median_html = range_html = '<div class="num muted">n/a</div>'
         reason = ticket.get("key_risk") or "Not feasible under the stated constraints."
         risk_html = '<span class="out-label">Why not</span>%s' % esc(reason)
-    rev_cell = '<td class="c-num c-rev">%s</td>' % mean_html
+    rev_cell = '<td class="c-num c-rev">%s%s</td>' % (mean_html, render_channels(ticket) if feasible else "")
     lead = (rev_cell + rph_cell + p_cell) if saturated else (p_cell + rev_cell + rph_cell)
 
     sanity_cell = ""
@@ -1855,7 +2041,10 @@ def launch_timeline(report):
     return None
 
 
-def fmt_sales(value):
+def fmt_sales(value, fine=False):
+    """Expected sales: one decimal below 10, two when `fine` (a week where no day reaches one sale)."""
+    if fine and value < 1:
+        return "%.2f" % value
     return "%.1f" % value if value < 10 else fmt_int(value)
 
 
@@ -1869,6 +2058,7 @@ def render_launch(report):
     left, right, top, bottom = 20.0, 20.0, 34.0, 66.0
     plot_w, plot_h = width - left - right, height - top - bottom
     peak = max(values) or 1.0
+    fine = peak < 1.0
     slot = plot_w / len(values)
     bar_w = min(86.0, slot * 0.62)
     parts = ['<line class="axis" x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f"/>' % (
@@ -1878,9 +2068,9 @@ def render_launch(report):
         h = plot_h * value / peak
         cls = "lbar close" if (close is not None and day == close) else "lbar"
         parts.append('<rect class="%s" x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="3"><title>Day %s: %s expected sales</title></rect>' % (
-            cls, cx - bar_w / 2, top + plot_h - h, bar_w, max(h, 1.0), day, fmt_sales(value)))
+            cls, cx - bar_w / 2, top + plot_h - h, bar_w, max(h, 1.0), day, fmt_sales(value, fine)))
         parts.append('<text class="lval" x="%.1f" y="%.1f" text-anchor="middle">%s</text>' % (
-            cx, top + plot_h - h - 9, fmt_sales(value)))
+            cx, top + plot_h - h - 9, fmt_sales(value, fine)))
         parts.append('<text class="tick" x="%.1f" y="%.1f" text-anchor="middle">Day %s</text>' % (
             cx, height - 36, esc(day)))
         if close is not None and day == close:
@@ -2194,6 +2384,19 @@ table.tickets{width:100%;border-collapse:collapse}
 .tickets tr.more .more-item{white-space:nowrap}
 .tickets tr.more b{font-family:var(--mono);font-weight:500;color:var(--ink);margin-left:.3em}
 .tickets tr.more i{font-style:normal;color:var(--red-ink);font-size:.85em;margin-left:.3em}
+.chan{margin-top:.3rem;font-family:var(--mono);font-size:.66rem;color:var(--ink2);white-space:nowrap}
+.chan-bar{display:block;position:relative;height:.3rem;width:6.5rem;margin:0 0 .2rem auto;background:var(--ink3)}
+.chan-warm{position:absolute;left:0;top:0;bottom:0;background:var(--amber)}
+.chan b{font-weight:500;color:var(--ink)}
+.chan-share{display:none}
+.chan.only.warm{color:var(--amber)}
+.warm-big{font-size:1.1rem;margin:.4rem 0 .6rem}
+.warm-big b{font-family:var(--mono);font-size:2.4rem;font-weight:700;margin-right:.3em}
+.warm-say{margin-top:.8rem;padding:.45rem .7rem;box-shadow:inset 3px 0 0 var(--amber);background:var(--panel2);font-size:.95rem}
+.warm-rates .drow{grid-template-columns:minmax(8em,20em) minmax(3em,1fr) 3.6em 6em}
+.warm-sales{font-family:var(--mono);font-size:.75rem;color:var(--ink2);text-align:right;white-space:nowrap}
+.warm-split .d-label i{font-style:normal;font-family:var(--mono);font-size:.75em;color:var(--ink3);margin-left:.4em}
+.warm-rate .d-label i{font-style:normal;color:var(--ink2);margin-left:.4em}
 .tickets tr.infeasible td{opacity:.55}
 .tickets tr.infeasible td.c-risk{color:var(--ink);opacity:1}
 .tickets tr.infeasible td.c-rph{background:none;box-shadow:none}
@@ -2371,6 +2574,9 @@ html.present{font-size:calc(clamp(16px,1.36vw,40px)*var(--scale));scroll-snap-ty
 .present .drivers .d-bar{width:17%;min-width:9rem}
 .present .drivers td.d-why{font-size:.84rem;width:46%}
 .present .check{margin-top:.6rem}
+.present .chan-text{display:none}
+.present .chan-share{display:inline}
+.present .chan-bar{width:5rem}
 .present .why-foot{flex-direction:row;flex-wrap:wrap;align-items:center;gap:0 1.6rem}
 .present .why-foot .stab{font-size:.92rem;padding:.2rem .7rem}
 .present .launch{max-width:none;margin-top:1rem;display:flex;align-items:center;gap:2.5rem;
