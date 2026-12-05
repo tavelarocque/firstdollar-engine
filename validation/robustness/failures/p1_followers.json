@@ -1,0 +1,113 @@
+{
+ "property": "p1",
+ "cause": "Conversion per view is the tier's revenue anchor over the typical reach for the follower count; with views per post held fixed, doubling followers raises the typical reach faster than the anchor, so conversion per view falls and P drops. With views moving along the typical curve (property 1 on the curve) there are no violations.",
+ "change": "more_followers",
+ "seed": 42,
+ "config": "default, stability=False, resimulate_top_n=0",
+ "product": "1:1 Books Review",
+ "before": 0.6173,
+ "after": 0.6081,
+ "products_kept": 1,
+ "profile": {
+  "schema_version": 2,
+  "fictional": true,
+  "note": "synthetic profile 1 from zero_audience",
+  "as_of": "2026-12-05",
+  "creator": {
+   "handle": null,
+   "name": "Dana Okafor (fictional)",
+   "occupation": "Bookkeeper at a small accounting firm",
+   "bio": "Does the books for a dozen small businesses and helps friends with their freelance taxes. No social media following."
+  },
+  "interview": {
+   "life_story": "Started in accounts payable at 22, took the bookkeeping certificate at night, and has kept small-business books for nine years.",
+   "work": "Bookkeeper at a five-person firm. Clients are trades, cafes and freelancers.",
+   "skills": "I can set up the books for a freelancer in an afternoon and get their first tax year right."
+  },
+  "experience": [
+   {
+    "title": "Bookkeeper, small-business clients",
+    "topic": "bookkeeping",
+    "start_year": 2017,
+    "end_year": null,
+    "job_zone": 3,
+    "verification": "claimed",
+    "outcomes": [
+     {
+      "text": "small-business clients kept",
+      "count": 12
+     }
+    ],
+    "notes": "Fictional."
+   }
+  ],
+  "warm_network": {
+   "known_personally_share": 1.0,
+   "reachable_contacts": 55,
+   "close_contacts": 16,
+   "acquaintance_contacts": 27,
+   "source": "interview",
+   "notes": "40 people she could message directly: 12 close (friends and family), 20 acquaintances (former colleagues, neighbours), and 8 freelancer clients not split by tie strength. Weighted: 12 x 2 + 20 x 0.5 + 8 x 1 = 42."
+  },
+  "skills": [
+   {
+    "name": "Bookkeeping for freelancers and small businesses",
+    "proficiency": null,
+    "evidence_quote": "I can set up the books for a freelancer in an afternoon and get their first tax year right."
+   }
+  ],
+  "interests": [
+   "Bookkeeping",
+   "Freelancer taxes"
+  ],
+  "existing_products": [],
+  "constraints": {
+   "hours_per_week": 4,
+   "calls": true,
+   "income_target": null
+  },
+  "audience": {
+   "platform": "instagram",
+   "followers": 391,
+   "avg_views_per_post": 1397.8,
+   "std_views_per_post": null,
+   "posts_last_90_days": 0,
+   "engagement_rate": null,
+   "email_list_size": 0,
+   "segments": [],
+   "posts": []
+  },
+  "past_sales": {
+   "count": 0,
+   "viewers": 0,
+   "avg_price": null
+  },
+  "candidate_products": [
+   {
+    "name": "1:1 Books Review",
+    "type": "meeting",
+    "price": 78.58,
+    "target_segment": "all",
+    "thesis": "An hour on the person's own books, with a list of fixes.",
+    "fit_score": {
+     "mean": 0.7086192799614662,
+     "sd": 0.15,
+     "source": "judged"
+    },
+    "experience_relevance": [
+     {
+      "experience": "Bookkeeper, small-business clients",
+      "level": "same",
+      "reason": "Reviewing a client's books is her day-to-day work."
+     }
+    ]
+   }
+  ],
+  "sources": {
+   "creator": "fictional persona",
+   "audience": "no audience: 0 followers and no posts, a real zero",
+   "warm_network": "invented interview answer for the fictional persona",
+   "candidate_products": "invented for the fictional persona"
+  }
+ }
+}
