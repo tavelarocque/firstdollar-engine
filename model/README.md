@@ -25,7 +25,7 @@ python3 -m venv .venv
 
 `run` prints a plain-text summary. With `--json` it prints only the JSON document (which also contains the summary), so an app in any language can shell out and parse stdout. Exit code 2 means the profile is invalid; the problems are listed on stderr.
 
-Useful flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-viewers`, `--elasticity`.
+`--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
 
 ## Use it as a library
 
@@ -39,6 +39,9 @@ print(report["summary"])
 
 # From a dict already in memory, with an ablation (no price effect):
 report = run_model(parse_profile(profile_dict), ModelConfig(price_elasticity=0.0), seed=42)
+
+# Re-rank live by a different metric:
+report = run_model(parse_profile(profile_dict), ModelConfig(ranking_metric="ev"), seed=42)
 ```
 
 Input and output fields are documented in [schema.md](schema.md).
@@ -48,12 +51,15 @@ Input and output fields are documented in [schema.md](schema.md).
 Revenue over the first 30 days is reach x conversion x price.
 
 1. **Reach** is lognormal with mean = average views per post x planned promotions (6) x overlap discount (0.6). Its spread comes from how much the person's own post views vary.
-2. **Conversion prior** comes from Stan's State of the Creator Economy 2026: the tier's average monthly revenue divided by the $67 average sale gives sales per month, and dividing by an assumed typical monthly reach for the tier gives purchases per viewer. It is then adjusted for price (higher price converts less) and for the interview fit score.
-3. **Shrinkage**: the prior is worth 2,000 pseudo-viewers. If the person has sold before, the weight on their own data is n / (n + 2000).
-4. **Monte Carlo**: 10,000 draws per product of reach, conversion and Poisson sales. Meetings are capped at hours per week x 4.
-5. **Portfolio**: products aimed at the same segment share reach draws, so their revenues are correlated. Pairs are ranked by a Sharpe-like ratio and get a half-Kelly style time split. This part is a heuristic.
-6. **Fan chart**: cumulative revenue by day at the 10th, 50th and 90th percentile, with sales front-loaded.
-7. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
+2. **Segment**: effective reach = reach x target segment share x relevance factor (2.0). A product for half the audience is neutral, a product for a quarter gets half the reach, and the share is floored at 10% so niche products are discounted but never zeroed.
+3. **Conversion prior** comes from Stan's State of the Creator Economy 2026: average monthly revenue divided by the $67 average sale gives sales per month, and dividing by an assumed typical monthly reach gives purchases per viewer. Both are pinned at the tier midpoints and interpolated in log10(followers), so there is no cliff at 1K, 10K or 100K followers. The prior is then adjusted for price (higher price converts less), for the interview fit score, and for format demand (a multiplier derived from Stan's units sold by type).
+4. **Shrinkage**: the prior is worth 5 pseudo-sales, which is m = 5 / prior conversion pseudo-viewers. If the person has sold before, the weight on their own data is n / (n + m). Sizing the prior in sales keeps it equally informative for small and large accounts.
+5. **Monte Carlo**: 10,000 draws per product of reach, conversion and Poisson sales. Meetings are capped at hours per week x 4.
+6. **Ranking**: by chance of at least one sale (the promise is getting from 0 to a first sale), ties broken by expected revenue per creator-hour. One config switch changes the metric: `p_sale`, `ev`, `ev_per_hour` or `sharpe`. Expected value, median and the 10th to 90th percentile range stay on every ticket.
+7. **Winner's curse correction** (Smith and Winkler 2006, "The Optimizer's Curse", Management Science 52(3)): the top 2 products are re-simulated on an independent random stream after ranking. Their tickets show the fresh figures and keep the selection-run figures under `selection_run`. This removes the selection bias that comes from simulation noise. It does not fix an input that is too generous, such as an inflated fit score.
+8. **Portfolio**: products aimed at the same segment share reach draws, so their revenues are correlated. Pairs are ranked by a Sharpe-like ratio and get a half-Kelly style time split. This part is a heuristic.
+9. **Fan chart**: cumulative revenue by day at the 10th, 50th and 90th percentile, with sales front-loaded.
+10. **After launch**: a two-stage Thompson sampler (click rate, then purchase given click) over price points or hooks, starting from the launch posterior.
 
 ```python
 from model import ThompsonSampler, conversion_posterior, DEFAULT_CONFIG

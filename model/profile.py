@@ -284,10 +284,11 @@ def _parse_candidates(
         segment = item.get("target_segment")
         if not isinstance(segment, str) or not segment.strip():
             segment = "all"
-            warnings.append(path + ".target_segment is not set: treated as the whole audience")
+            warnings.append(path + ".target_segment is not set: segment share treated as neutral")
         elif known_segments and normalise_segment(segment) not in known_segments:
             warnings.append(
-                "%s.target_segment %r is not listed in audience.segments" % (path, segment)
+                "%s.target_segment %r is not listed in audience.segments: share treated as neutral"
+                % (path, segment)
             )
         if len(problems) > count_before:
             continue

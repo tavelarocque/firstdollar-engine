@@ -81,33 +81,78 @@ def test_tier_boundaries():
 @pytest.mark.parametrize("viewers, expected", [(0, 0.0), (500, 0.2), (2_000, 0.5), (18_000, 0.9)])
 def test_shrinkage_weight_is_n_over_n_plus_m(viewers, expected):
     assert shrinkage_weight(viewers, 2_000) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("viewers", [0, 400, 3_000, 50_000])
+def test_weight_on_own_data_uses_m_equal_to_pseudo_sales_over_prior_rate(viewers):
     past = PastSales(count=viewers * 0.01, viewers=viewers) if viewers else None
     post = conversion_posterior(5_000, 67.0, 0.5, past, DEFAULT_CONFIG)
-    assert post.weight_on_own_data == pytest.approx(expected)
+    m = 5.0 / post.prior_mean
+    assert post.pseudo_sales == 5.0
+    assert post.pseudo_viewers == pytest.approx(m)
+    assert post.weight_on_own_data == pytest.approx(viewers / (viewers + m))
 
 
 def test_posterior_mean_is_weighted_average_of_own_rate_and_prior():
     past = PastSales(count=60, viewers=6_000)
     post = conversion_posterior(5_000, 67.0, 0.5, past, DEFAULT_CONFIG)
-    w = 6_000 / 8_000
+    w = 6_000 / (6_000 + post.pseudo_viewers)
     assert post.weight_on_own_data == pytest.approx(w)
     assert post.mean == pytest.approx(w * 0.01 + (1 - w) * post.prior_mean)
     no_data = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG)
     assert no_data.mean == pytest.approx(no_data.prior_mean)
-    assert no_data.alpha + no_data.beta == pytest.approx(2_000)
+    assert no_data.alpha == pytest.approx(5.0), "the prior holds exactly 5 pseudo-sales"
+    assert no_data.alpha + no_data.beta == pytest.approx(5.0 / no_data.prior_mean)
 
 
-def test_shrinkage_m_is_configurable():
+def test_prior_is_equally_informative_for_small_and_large_accounts():
+    small = conversion_posterior(300, 67.0, 0.5, None, DEFAULT_CONFIG)
+    large = conversion_posterior(300_000, 67.0, 0.5, None, DEFAULT_CONFIG)
+    assert small.alpha == large.alpha == 5.0
+    assert large.prior_mean < small.prior_mean / 5, "large accounts convert far less per view"
+    assert large.pseudo_viewers > 5 * small.pseudo_viewers, "so their prior spans more viewers"
+
+    def relative_spread(post):
+        a, b = post.alpha, post.beta
+        variance = a * b / ((a + b) ** 2 * (a + b + 1))
+        return variance ** 0.5 / post.mean
+
+    assert relative_spread(small) == pytest.approx(5 ** -0.5, rel=0.01)
+    assert relative_spread(large) == pytest.approx(relative_spread(small), rel=0.01)
+
+    # Same views-to-sales evidence in sales terms moves both accounts equally:
+    # 5 own sales at the prior rate gives a weight of one half either way.
+    for post, followers in ((small, 300), (large, 300_000)):
+        viewers = 5.0 / post.prior_mean
+        updated = conversion_posterior(
+            followers, 67.0, 0.5, PastSales(count=5.0, viewers=viewers), DEFAULT_CONFIG
+        )
+        assert updated.weight_on_own_data == pytest.approx(0.5)
+
+    # With equal expected sales, a small and a large account get the same
+    # chance of a first sale. A prior sized in viewers would not do this.
+    chances = []
+    for followers, post in ((300, small), (300_000, large)):
+        views = 1.5 / post.prior_mean / (6 * 0.6)
+        profile = make_profile(followers=followers, avg_views=views, std_views=0.5 * views)
+        chances.append(simulate_product(profile, profile.candidates[0], ModelConfig(format_conversion_multiplier={}, avg_per_sale={"download": 67.0}), seed=1).p_sale)
+    assert chances[0] == pytest.approx(chances[1], abs=0.01)
+
+
+def test_prior_strength_is_configurable():
     past = PastSales(count=10, viewers=1_000)
-    post = conversion_posterior(5_000, 67.0, 0.5, past, ModelConfig(shrinkage_pseudo_viewers=1_000))
-    assert post.weight_on_own_data == pytest.approx(0.5)
+    default = conversion_posterior(5_000, 67.0, 0.5, past, DEFAULT_CONFIG)
+    stronger = conversion_posterior(5_000, 67.0, 0.5, past, ModelConfig(prior_pseudo_sales=10.0))
+    assert stronger.pseudo_viewers == pytest.approx(2 * default.pseudo_viewers)
+    assert stronger.weight_on_own_data < default.weight_on_own_data
+    assert stronger.alpha - stronger.own_sales == pytest.approx(10.0)
 
 
 def test_prior_adjusts_for_price_and_fit():
     anchor = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG)
     assert anchor.price_factor == pytest.approx(1.0)
     assert anchor.fit_factor == pytest.approx(1.0)
-    assert anchor.prior_mean == pytest.approx(anchor.tier_base)
+    assert anchor.prior_mean == pytest.approx(anchor.base_conversion)
     pricey = conversion_posterior(5_000, 134.0, 0.5, None, DEFAULT_CONFIG)
     assert pricey.prior_mean == pytest.approx(anchor.prior_mean * 2 ** -0.6)
     assert conversion_posterior(5_000, 67.0, 0.0, None, DEFAULT_CONFIG).fit_factor == pytest.approx(0.5)
@@ -136,6 +181,65 @@ def test_reach_is_centred_on_views_times_promotions_times_overlap():
     sim = simulate_product(profile, profile.candidates[0], DEFAULT_CONFIG, seed=1)
     assert sim.reach_centre == pytest.approx(1_000 * 6 * 0.6)
     assert sim.reach.mean() == pytest.approx(sim.reach_centre, rel=0.02)
+
+
+def test_effective_reach_scales_with_segment_share_and_relevance():
+    profile = make_profile(
+        avg_views=1_000,
+        products=[
+            product("Neutral", segment="Segment A"),
+            product("Broad", segment="Big segment"),
+            product("Narrow", segment="Small segment"),
+            product("Niche", segment="Tiny segment"),
+            product("Unlisted", segment="Somebody else"),
+        ],
+    )
+    sims = {c.name: simulate_product(profile, c, DEFAULT_CONFIG, seed=1) for c in profile.candidates}
+    audience_reach = 1_000 * 6 * 0.6
+    assert DEFAULT_CONFIG.segment_relevance_factor == 2.0
+    assert sims["Neutral"].reach_centre == pytest.approx(audience_reach * 0.5 * 2.0)
+    assert sims["Broad"].reach_centre == pytest.approx(audience_reach * 0.8 * 2.0)
+    assert sims["Narrow"].reach_centre == pytest.approx(audience_reach * 0.25 * 2.0)
+    assert sims["Niche"].segment_share_used == 0.1, "a 2% segment is floored at 10%"
+    assert sims["Niche"].reach_centre == pytest.approx(audience_reach * 0.1 * 2.0)
+    assert sims["Niche"].revenue.mean() > 0, "niche products are discounted, not zeroed"
+    assert sims["Unlisted"].segment_multiplier == pytest.approx(1.0), "unknown share is neutral"
+    assert any("Somebody else" in warning for warning in profile.warnings)
+    assert sims["Broad"].p_sale > sims["Neutral"].p_sale > sims["Narrow"].p_sale > sims["Niche"].p_sale
+    for sim in sims.values():
+        assert sim.audience_reach_centre == pytest.approx(audience_reach)
+        assert sim.reach.mean() == pytest.approx(sim.reach_centre, rel=0.03)
+
+
+def test_segment_settings_are_configurable():
+    profile = make_profile(avg_views=1_000, products=[product("Niche", segment="Tiny segment")])
+    config = ModelConfig(segment_relevance_factor=1.0, segment_share_floor=0.05)
+    sim = simulate_product(profile, profile.candidates[0], config, seed=1)
+    assert sim.reach_centre == pytest.approx(3_600 * 0.05)
+
+
+def test_format_multiplier_is_derived_from_stan_units_and_applied_to_the_prior():
+    from model import priors
+
+    units = priors.STAN_UNITS_SOLD_2025
+    assert units == {"download": 2_200_000.0, "course": 300_000.0, "membership": 236_000.0}
+    reference = (units["download"] * units["course"] * units["membership"]) ** (1 / 3)
+    multipliers = priors.FORMAT_CONVERSION_MULTIPLIER
+    for ptype, sold in units.items():
+        assert multipliers[ptype] == pytest.approx((sold / reference) ** 0.25, abs=1e-3)
+    assert multipliers["download"] > 1.0 > multipliers["course"] > multipliers["membership"]
+    for ptype in ("meeting", "webinar", "community"):
+        assert multipliers[ptype] == 1.0, "no unit data, so neutral"
+
+    plain = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG)
+    download = conversion_posterior(5_000, 67.0, 0.5, None, DEFAULT_CONFIG, product_type="download")
+    assert plain.format_factor == 1.0
+    assert download.format_factor == multipliers["download"]
+    assert download.prior_mean == pytest.approx(plain.prior_mean * multipliers["download"])
+    flat = ModelConfig(format_conversion_multiplier={})
+    assert conversion_posterior(5_000, 67.0, 0.5, None, flat, product_type="download").prior_mean == pytest.approx(
+        plain.prior_mean
+    )
 
 
 def test_simulated_mean_matches_reach_times_conversion_times_price():

@@ -1,11 +1,14 @@
 """Monte Carlo simulation of first-30-day revenue for each candidate product.
 
-Per draw: reach ~ lognormal, conversion ~ Beta posterior, daily sales ~
+Effective reach for a product = audience reach x target segment share (floored)
+x relevance factor. Per draw: effective reach ~ lognormal, conversion ~ Beta posterior, daily sales ~
 Poisson(reach x conversion x day weight). The daily Poissons sum to
 Poisson(reach x conversion), so the 30-day totals and the fan chart come from
 the same draws and always agree.
 
-Random streams are keyed by (seed, purpose, name). Reach draws are keyed by the
+Random streams are keyed by (seed, run, purpose, name). The "selection" run
+ranks the products; the "confirmation" run re-simulates the winners on
+independent draws (winner's curse correction). Reach draws are keyed by the
 target segment, so two products aimed at the same segment share the same reach
 draws and their revenues are correlated. A product's draws do not change when
 other products are added to or removed from the profile.
@@ -21,10 +24,13 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from .conversion import ConversionPosterior, conversion_posterior
-from .priors import DEFAULT_CONFIG, ModelConfig
+from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import Audience, CandidateProduct, Constraints, Profile, normalise_segment
 
 PERCENTILES = (10.0, 50.0, 90.0)
+
+SELECTION_RUN = "selection"
+CONFIRMATION_RUN = "confirmation"
 
 
 def resolve_seed(seed: Optional[int]) -> int:
@@ -62,8 +68,24 @@ def reach_sigma(audience: Audience, config: ModelConfig) -> float:
 
 
 def reach_centre(audience: Audience, config: ModelConfig) -> float:
-    """Expected 30-day reach: avg views per post x promotions x overlap discount."""
+    """Expected 30-day audience reach: avg views per post x promotions x overlap discount."""
     return audience.avg_views_per_post * config.planned_promotions * config.overlap_discount
+
+
+def segment_multiplier(share, config: ModelConfig):
+    """Effective-reach multiplier for a target segment: floored share x relevance.
+
+    ``share`` may be None (unknown segment), in which case the neutral share
+    1 / relevance is used and the multiplier is 1.0. Works on arrays too.
+    Returns (share used, multiplier).
+    """
+    if share is None:
+        used = 1.0 / config.segment_relevance_factor
+    else:
+        used = np.clip(np.asarray(share, dtype=float), config.segment_share_floor, 1.0)
+        if used.ndim == 0:
+            used = float(used)
+    return used, used * config.segment_relevance_factor
 
 
 def lognormal_reach(centre, sigma, z: np.ndarray) -> np.ndarray:
@@ -105,6 +127,9 @@ class ProductSimulation:
     price: float
     price_source: str
     posterior: ConversionPosterior
+    audience_reach_centre: float
+    segment_share_used: float
+    segment_multiplier: float
     reach_centre: float
     reach_sigma: float
     capacity: Optional[int]
@@ -114,6 +139,7 @@ class ProductSimulation:
     revenue: np.ndarray
     hours: np.ndarray
     uncapped_sales: np.ndarray
+    p_sale: float = 0.0
     fan_chart: Dict[str, List[float]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
 
@@ -121,6 +147,23 @@ class ProductSimulation:
     def revenue_per_hour_draws(self) -> np.ndarray:
         """Revenue per creator-hour, per draw."""
         return self.revenue / np.maximum(self.hours, 1e-9)
+
+    @property
+    def expected_revenue(self) -> float:
+        """Mean 30-day revenue across draws."""
+        return float(self.revenue.mean())
+
+    @property
+    def revenue_per_hour(self) -> float:
+        """Expected revenue divided by expected creator-hours."""
+        return float(self.revenue.mean() / max(float(self.hours.mean()), 1e-9))
+
+    @property
+    def sharpe_like(self) -> float:
+        """Mean over standard deviation of revenue per creator-hour (heuristic)."""
+        per_hour = self.revenue_per_hour_draws
+        spread = float(per_hour.std())
+        return float(per_hour.mean() / spread) if spread > 0 else 0.0
 
 
 def _fan_chart(cumulative_revenue: np.ndarray) -> Dict[str, List[float]]:
@@ -141,18 +184,32 @@ def simulate_product(
     product: CandidateProduct,
     config: ModelConfig = DEFAULT_CONFIG,
     seed: Optional[int] = None,
+    run: str = SELECTION_RUN,
 ) -> ProductSimulation:
-    """Run the Monte Carlo for one candidate product."""
+    """Run the Monte Carlo for one candidate product.
+
+    ``run`` names the random stream family. Two calls with the same seed and
+    different ``run`` values are statistically independent.
+    """
     seed = resolve_seed(seed)
     n = int(config.n_draws)
     price, price_source = resolve_price(product, config)
     posterior = conversion_posterior(
-        profile.audience.followers, price, product.fit_score, profile.past_sales, config
+        profile.audience.followers,
+        price,
+        product.fit_score,
+        profile.past_sales,
+        config,
+        product_type=product.type,
     )
-    centre = reach_centre(profile.audience, config)
+    audience_centre = reach_centre(profile.audience, config)
+    share_used, share_multiplier = segment_multiplier(
+        profile.segment_share(product.target_segment), config
+    )
+    centre = audience_centre * share_multiplier
     sigma = reach_sigma(profile.audience, config)
 
-    z = stream(seed, "reach", normalise_segment(product.target_segment)).standard_normal(n)
+    z = stream(seed, run, "reach", normalise_segment(product.target_segment)).standard_normal(n)
     reach = lognormal_reach(centre, sigma, z)
 
     capacity: Optional[int] = None
@@ -167,9 +224,20 @@ def simulate_product(
 
     weights = day_weights(config)
     if feasible:
-        rng = stream(seed, "product", product.name.lower())
-        conversion = rng.beta(posterior.alpha, posterior.beta, size=n)
-        daily = rng.poisson((reach * conversion)[:, None] * weights[None, :])
+        key = product.name.lower()
+        # Beta(alpha, beta) built from two gammas on separate streams, and the
+        # Poisson step on a third. A small change to an input (a slider moving)
+        # then moves the draws smoothly instead of reshuffling them.
+        gamma_a = stream(seed, run, "conversion-a", key).standard_gamma(posterior.alpha, size=n)
+        gamma_b = stream(seed, run, "conversion-b", key).standard_gamma(posterior.beta, size=n)
+        conversion = gamma_a / (gamma_a + gamma_b)
+        rng = stream(seed, run, "sales", key)
+        expected_sales = reach * conversion
+        # Chance of a first sale, with the Poisson step integrated exactly:
+        # P(sales >= 1 | reach, conversion) = 1 - exp(-reach x conversion).
+        # Less noisy than counting draws, and the capacity cap cannot change it.
+        p_sale = float(1.0 - np.mean(np.exp(-expected_sales)))
+        daily = rng.poisson(expected_sales[:, None] * weights[None, :])
         cumulative = np.cumsum(daily, axis=1)
         uncapped_sales = cumulative[:, -1].copy()
         if capacity is not None:
@@ -177,6 +245,7 @@ def simulate_product(
     else:
         cumulative = np.zeros((n, config.fan_days), dtype=np.int64)
         uncapped_sales = np.zeros(n, dtype=np.int64)
+        p_sale = 0.0
 
     sales = cumulative[:, -1].astype(float)
     revenue = sales * price
@@ -187,6 +256,9 @@ def simulate_product(
         price=price,
         price_source=price_source,
         posterior=posterior,
+        audience_reach_centre=audience_centre,
+        segment_share_used=share_used,
+        segment_multiplier=share_multiplier,
         reach_centre=centre,
         reach_sigma=sigma,
         capacity=capacity,
@@ -196,9 +268,66 @@ def simulate_product(
         revenue=revenue,
         hours=hours,
         uncapped_sales=uncapped_sales.astype(float),
+        p_sale=p_sale,
         fan_chart=_fan_chart(cumulative * price),
         notes=notes,
     )
+
+
+def metric_value(sim: ProductSimulation, metric: str) -> float:
+    """Value of one ranking metric for a simulated product (higher is better)."""
+    if metric == "p_sale":
+        return sim.p_sale
+    if metric == "ev":
+        return sim.expected_revenue
+    if metric == "ev_per_hour":
+        return sim.revenue_per_hour
+    if metric == "sharpe":
+        return sim.sharpe_like
+    raise ValueError(
+        "unknown ranking metric %r: use one of %s" % (metric, ", ".join(RANKING_METRICS))
+    )
+
+
+def rank_simulations(
+    sims: List[ProductSimulation], config: ModelConfig = DEFAULT_CONFIG
+) -> List[ProductSimulation]:
+    """Order simulations by the configured ranking metric, best first.
+
+    Ties are broken by expected revenue per creator-hour. For the default
+    metric (chance of a first sale) a tie means agreement to
+    ``ranking_tie_decimals`` decimals. Infeasible products always go last.
+    """
+    metric = config.ranking_metric
+
+    def key(sim: ProductSimulation):
+        value = metric_value(sim, metric)
+        if metric == "p_sale":
+            value = round(value, config.ranking_tie_decimals)
+        return (not sim.feasible, -value, -sim.revenue_per_hour, sim.product.name)
+
+    return sorted(sims, key=key)
+
+
+def resimulate_winners(
+    profile: Profile,
+    ranked: List[ProductSimulation],
+    config: ModelConfig = DEFAULT_CONFIG,
+    seed: Optional[int] = None,
+) -> Dict[str, ProductSimulation]:
+    """Re-simulate the top-ranked feasible products on an independent stream.
+
+    Winner's curse correction (Smith and Winkler 2006): the estimates that won
+    the ranking are biased upward by selection, so the winners get fresh
+    estimates from draws that played no part in choosing them. Returns the
+    fresh simulations keyed by product name.
+    """
+    seed = resolve_seed(seed)
+    winners = [sim for sim in ranked if sim.feasible][: max(int(config.resimulate_top_n), 0)]
+    return {
+        sim.product.name: simulate_product(profile, sim.product, config, seed, run=CONFIRMATION_RUN)
+        for sim in winners
+    }
 
 
 def simulate_profile(
@@ -206,8 +335,7 @@ def simulate_profile(
     config: ModelConfig = DEFAULT_CONFIG,
     seed: Optional[int] = None,
 ) -> List[ProductSimulation]:
-    """Simulate every candidate product, sorted by expected revenue (highest first)."""
+    """Simulate every candidate product, ordered by the configured ranking metric."""
     seed = resolve_seed(seed)
     sims = [simulate_product(profile, product, config, seed) for product in profile.candidates]
-    sims.sort(key=lambda s: (-float(s.revenue.mean()), s.product.name))
-    return sims
+    return rank_simulations(sims, config)

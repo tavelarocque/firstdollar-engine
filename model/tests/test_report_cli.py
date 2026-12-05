@@ -15,13 +15,20 @@ from model.priors import ModelConfig
 from .helpers import EXAMPLES, make_profile, product
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
+
+
+def selection(ticket):
+    """The numbers a ticket was ranked on (the selection run)."""
+    return ticket["selection_run"] if ticket["resimulated"] else ticket
+
 TYPES = ["download", "course", "meeting", "membership", "webinar", "community"]
 
 
-def test_report_is_sorted_by_expected_value_and_json_serialisable():
+def test_report_is_sorted_by_chance_of_first_sale_and_json_serialisable():
     report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
-    means = [ticket["revenue"]["mean"] for ticket in report["tickets"]]
-    assert means == sorted(means, reverse=True)
+    assert report["ranking_metric"] == "p_sale"
+    chances = [round(selection(ticket)["p_at_least_one_sale"], 2) for ticket in report["tickets"]]
+    assert chances == sorted(chances, reverse=True)
     assert [ticket["rank"] for ticket in report["tickets"]] == [1, 2, 3, 4, 5]
     assert json.loads(json.dumps(report)) == report
     ticket = report["tickets"][0]
@@ -54,7 +61,11 @@ def test_unseeded_run_records_a_seed_that_reproduces_it():
 def test_tiny_account_uses_own_sales_with_the_right_weight():
     report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
     for ticket in report["tickets"]:
-        assert ticket["conversion"]["weight_on_own_data"] == pytest.approx(400 / 2_400, abs=1e-4)
+        conversion = ticket["conversion"]
+        m = 5.0 / conversion["prior_mean"]
+        assert conversion["prior_pseudo_viewers"] == pytest.approx(m, rel=1e-3)
+        assert conversion["weight_on_own_data"] == pytest.approx(400 / (400 + m), abs=1e-3)
+        assert 0.0 < conversion["weight_on_own_data"] < 1.0
 
 
 def test_default_prices_are_the_stan_type_averages_and_can_be_overridden():
@@ -135,3 +146,81 @@ def test_no_em_dashes_anywhere_in_the_package_or_its_output():
     assert offenders == []
     report = run_model(load_profile(EXAMPLES / "tiny_account.json"), seed=42)
     assert not any(char in json.dumps(report, ensure_ascii=False) for char in banned)
+
+
+def ranking_profile():
+    return make_profile(
+        followers=4_000,
+        avg_views=900,
+        hours_per_week=10,
+        products=[
+            product("Call", ptype="meeting", fit=0.9),
+            product("Course", ptype="course", fit=0.6),
+            product("Kit", ptype="download", fit=0.6),
+            product("Club", ptype="community", fit=0.6),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "metric, ticket_value",
+    [
+        ("p_sale", lambda t: round(t["p_at_least_one_sale"], 2)),
+        ("ev", lambda t: t["revenue"]["mean"]),
+        ("ev_per_hour", lambda t: t["revenue_per_creator_hour"]),
+        ("sharpe", lambda t: t["sharpe_like"]),
+    ],
+)
+def test_ranking_metric_switch_orders_tickets_by_that_metric(metric, ticket_value):
+    report = run_model(ranking_profile(), ModelConfig(ranking_metric=metric), seed=3)
+    assert report["ranking_metric"] == metric
+    values = [ticket_value(selection(ticket)) for ticket in report["tickets"]]
+    assert values == sorted(values, reverse=True)
+    for ticket in report["tickets"]:
+        assert {"mean", "median", "p10", "p90"} <= set(ticket["revenue"])
+
+
+def test_switching_the_metric_changes_the_winner_but_not_the_numbers():
+    by_chance = run_model(ranking_profile(), ModelConfig(ranking_metric="p_sale"), seed=3)
+    by_value = run_model(ranking_profile(), ModelConfig(ranking_metric="ev"), seed=3)
+    assert by_value["tickets"][0]["name"] == "Call"
+    assert by_chance["tickets"][0]["name"] != "Call"
+    numbers = lambda report: {t["name"]: selection(t)["revenue"] for t in report["tickets"]}
+    assert numbers(by_chance) == numbers(by_value)
+
+
+def test_ties_on_chance_of_sale_are_broken_by_revenue_per_hour():
+    from dataclasses import replace
+
+    from model.simulate import rank_simulations, simulate_product
+
+    profile = make_profile(products=[product("Kit A"), product("Kit B"), product("Kit C")])
+    a, b, c = (simulate_product(profile, cand, ModelConfig(), seed=5) for cand in profile.candidates)
+    slow = replace(a, p_sale=0.744, hours=a.hours * 4)   # shows as 74%, poor pay per hour
+    quick = replace(b, p_sale=0.736)                     # shows as 74%, better pay per hour
+    clear_winner = replace(c, p_sale=0.80, hours=c.hours * 10)
+    ranked = rank_simulations([slow, quick, clear_winner], ModelConfig())
+    assert [s.product.name for s in ranked] == ["Kit C", "Kit B", "Kit A"]
+    assert quick.revenue_per_hour > slow.revenue_per_hour
+    exact = rank_simulations([slow, quick, clear_winner], ModelConfig(ranking_tie_decimals=6))
+    assert [s.product.name for s in exact] == ["Kit C", "Kit A", "Kit B"]
+
+
+def test_infeasible_products_rank_last_under_every_metric():
+    profile = make_profile(calls=False, products=[product("Call", ptype="meeting", fit=1.0), product("Kit")])
+    for metric in ("p_sale", "ev", "ev_per_hour", "sharpe"):
+        report = run_model(profile, ModelConfig(ranking_metric=metric), seed=1)
+        assert [t["name"] for t in report["tickets"]] == ["Kit", "Call"]
+
+
+def test_unknown_ranking_metric_is_rejected():
+    with pytest.raises(ValueError):
+        run_model(make_profile(), ModelConfig(ranking_metric="vibes"), seed=1)
+
+
+def test_cli_rank_by_flag(capsys):
+    assert main(["run", str(EXAMPLES / "tiny_account.json"), "--seed", "42", "--rank-by", "ev", "--json"]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["ranking_metric"] == "ev"
+    means = [selection(t)["revenue"]["mean"] for t in document["tickets"]]
+    assert means == sorted(means, reverse=True)

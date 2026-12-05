@@ -53,8 +53,11 @@ def make_profile(
             "avg_views_per_post": avg_views,
             "std_views_per_post": std_views,
             "segments": [
-                {"name": "Segment A", "share": 0.6},
-                {"name": "Segment B", "share": 0.4},
+                {"name": "Segment A", "share": 0.5},
+                {"name": "Segment B", "share": 0.5},
+                {"name": "Big segment", "share": 0.8},
+                {"name": "Small segment", "share": 0.25},
+                {"name": "Tiny segment", "share": 0.02},
             ],
         },
         "past_sales": past_sales,

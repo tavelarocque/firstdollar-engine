@@ -17,10 +17,11 @@ Nothing else in the package hardcodes a modelling number.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
-MODEL_VERSION = "0.1.0"
+MODEL_VERSION = "0.2.0"
 
 STAN_SOURCE_URL = "https://stan.store/blog/state-of-the-creator-economy"
 
@@ -35,6 +36,18 @@ TIERS: Tuple[Tuple[str, str, int, Optional[int]], ...] = (
     ("10k_100k", "10K to 100K", 10_000, 100_000),
     ("100k_plus", "100K+", 100_000, None),
 )
+
+# ASSUMPTION: the follower count that represents each tier, as log10(followers).
+# It is the midpoint of the tier on a log scale: about 316, 3.2K, 32K and 316K
+# followers. The two open-ended tiers are taken as 100 to 1K and 100K to 1M.
+# Stan's tier figures are pinned to these points and interpolated in between
+# (see INTERPOLATE_TIERS below).
+TIER_LOG10_MIDPOINTS: Dict[str, float] = {
+    "under_1k": 2.5,
+    "1k_10k": 3.5,
+    "10k_100k": 4.5,
+    "100k_plus": 5.5,
+}
 
 # Average monthly sales in dollars by follower tier.
 STAN_TIER_MONTHLY_REVENUE: Dict[str, float] = {
@@ -57,6 +70,14 @@ STAN_AVG_PER_SALE: Dict[str, float] = {
 # Overall average earnings per sale. Used as the price anchor: the tier revenue
 # figures are converted to "sales per month" by dividing by this number.
 STAN_OVERALL_AVG_PER_SALE: float = 67.0
+
+# Units sold on Stan in 2025 by product type ("most popular digital product
+# types by units sold"). The report gives units for these three types only.
+STAN_UNITS_SOLD_2025: Dict[str, float] = {
+    "download": 2_200_000.0,
+    "course": 300_000.0,
+    "membership": 236_000.0,
+}
 
 # Accepted spellings for product types coming out of the interview.
 PRODUCT_TYPE_ALIASES: Dict[str, str] = {
@@ -103,6 +124,23 @@ REACH_SIGMA_BOUNDS: Tuple[float, float] = (0.1, 1.5)
 # is steadier by a factor of sqrt(promotions).
 PROMO_VIEW_CORRELATION: float = 1.0
 
+# ASSUMPTION: a product is promoted to the whole audience but only its target
+# segment is in the market for it, so
+#     effective reach = reach x segment share x relevance factor.
+# The relevance factor says how much more likely a viewer inside the target
+# segment is to buy than the average viewer. At 2.0 a product aimed at half of
+# the audience is neutral (multiplier 1.0), one aimed at a quarter gets 0.5,
+# and one aimed at 80% gets 1.6.
+SEGMENT_RELEVANCE_FACTOR: float = 2.0
+
+# ASSUMPTION: segment share is floored here so a niche product is discounted
+# but never zeroed out.
+SEGMENT_SHARE_FLOOR: float = 0.1
+
+# When a product names no segment, or one the audience data does not list, the
+# share is unknown and the neutral share 1 / SEGMENT_RELEVANCE_FACTOR is used
+# (multiplier 1.0), with a warning.
+
 # Note on "centred": the reach lognormal is mean-preserving. Its expected value
 # equals avg views x promotions x overlap, so the simulated mean revenue agrees
 # with the plain formula R = reach x conversion x price. The median reach is
@@ -112,37 +150,80 @@ PROMO_VIEW_CORRELATION: float = 1.0
 # CONVERSION
 # ---------------------------------------------------------------------------
 
-# ASSUMPTION (tuned): typical 30-day promotional reach for a creator in each
-# tier, on the same footing as the reach formula above (avg views per post x
-# promotions x overlap). The tier conversion prior is
-#     (tier monthly revenue / 67) / typical monthly reach.
+# ASSUMPTION: no cliffs between tiers. Stan's tier revenue and our typical
+# reach are pinned at the tier midpoints (TIER_LOG10_MIDPOINTS) and
+# interpolated log-linearly in log10(followers) between them, so the conversion
+# prior moves smoothly as followers change. Below the first midpoint and above
+# the last one the end values are held flat. Set to False to get the raw step
+# function by tier (useful to show why the interpolation is there).
+INTERPOLATE_TIERS: bool = True
+
+# ASSUMPTION (tuned): typical 30-day effective reach for a creator at each tier
+# midpoint, on the same footing as the reach formula above (avg views per post
+# x promotions x overlap x segment multiplier). The conversion prior at the
+# $67 anchor is
+#     (monthly revenue / 67) / typical monthly reach.
 # These values were tuned with ``python -m model calibrate --suggest`` so that
 # the synthetic population below reproduces Stan's four tier revenue figures.
 # Re-tune them whenever a calibration assumption changes.
 TIER_TYPICAL_MONTHLY_REACH: Dict[str, float] = {
-    "under_1k": 490.0,
-    "1k_10k": 3_250.0,
-    "10k_100k": 18_800.0,
-    "100k_plus": 116_000.0,
+    "under_1k": 465.0,
+    "1k_10k": 3_310.0,
+    "10k_100k": 17_200.0,
+    "100k_plus": 155_000.0,
 }
-# Implied conversion per viewer at the $67 anchor: about 0.27%, 0.13%, 0.053%
-# and 0.018% from the smallest tier to the largest. Stan revenue grows far more
-# slowly than audience size, so small accounts convert better per view.
+# Implied conversion per viewer at the $67 anchor, at the tier midpoints: about
+# 0.29%, 0.12%, 0.058% and 0.013% from the smallest tier to the largest. Stan
+# revenue grows far more slowly than audience size, so small accounts convert
+# better per view.
 
 # ASSUMPTION: price elasticity of conversion relative to the $67 anchor.
 # conversion multiplier = (price / 67) ** (-PRICE_ELASTICITY).
 # At 0.6 a product at twice the anchor price converts about 66% as often.
 PRICE_ELASTICITY: float = 0.6
 
+# ASSUMPTION about relative demand by format. Stan's units sold by type are very
+# uneven (2.2M downloads against 300K courses and 236K memberships). That gap
+# mixes two things we cannot separate: how many creators list each format, and
+# how readily buyers take it up. We attribute only a fraction of the gap (in
+# log terms) to buyer demand:
+#     multiplier = (units for the type / geometric mean of known units)
+#                  ** FORMAT_DEMAND_EXPONENT
+# Types with no published unit count (meeting, webinar, community) stay
+# neutral at 1.0. Price already explains part of the gap through the
+# elasticity above, which is one reason the exponent is small.
+FORMAT_DEMAND_EXPONENT: float = 0.25
+
+
+def _format_multipliers(units: Dict[str, float], exponent: float) -> Dict[str, float]:
+    """Per-format conversion multipliers from units sold (see comment above)."""
+    reference = math.exp(sum(math.log(v) for v in units.values()) / len(units))
+    multipliers = {ptype: 1.0 for ptype in STAN_AVG_PER_SALE}
+    for ptype, sold in units.items():
+        multipliers[ptype] = round((sold / reference) ** exponent, 3)
+    return multipliers
+
+
+# Resulting multipliers: download 1.422, course 0.864, membership 0.814,
+# meeting 1.0, webinar 1.0, community 1.0. Override the dict through
+# ModelConfig(format_conversion_multiplier={...}) to test other beliefs.
+FORMAT_CONVERSION_MULTIPLIER: Dict[str, float] = _format_multipliers(
+    STAN_UNITS_SOLD_2025, FORMAT_DEMAND_EXPONENT
+)
+
 # ASSUMPTION: the interview fit score in [0, 1] maps linearly onto this
 # conversion multiplier range. A fit of 0.5 is neutral (multiplier 1.0).
 FIT_MULTIPLIER_RANGE: Tuple[float, float] = (0.5, 1.5)
 
-# ASSUMPTION: the prior is worth this many pseudo-viewers. Weight on the
-# creator's own sales data is n / (n + m) where n is their own viewer count.
-# Side effect worth knowing: the prior holds m x conversion pseudo-sales, so it
-# is weaker (wider) for large tiers, where conversion per view is tiny.
-SHRINKAGE_PSEUDO_VIEWERS: float = 2_000.0
+# ASSUMPTION: the prior is worth this many pseudo-SALES. The equivalent number
+# of pseudo-viewers is m = PRIOR_PSEUDO_SALES / prior conversion rate for the
+# product, so the prior is Beta(5, m - 5) by default. Weight on the creator's
+# own sales data is n / (n + m), where n is their own viewer count.
+# Sizing the prior in sales keeps it equally informative for small and large
+# accounts: its relative spread (about 45% at 5 pseudo-sales) does not depend
+# on how tiny the conversion rate is. A prior sized in viewers would be much
+# vaguer for large accounts, whose conversion per view is far lower.
+PRIOR_PSEUDO_SALES: float = 5.0
 
 # Numerical guard rails for the conversion mean (not a modelling choice).
 CONVERSION_BOUNDS: Tuple[float, float] = (1e-7, 0.5)
@@ -192,6 +273,38 @@ FAN_DAYS: int = 30
 # sales landing on day d is proportional to exp(-(d - 1) / FAN_DECAY_TAU_DAYS).
 # With tau = 10 about 27% of sales land in the first 3 days.
 FAN_DECAY_TAU_DAYS: float = 10.0
+
+# ---------------------------------------------------------------------------
+# RANKING
+# ---------------------------------------------------------------------------
+
+# How trade tickets are ordered. One switch, so the ranking can be changed
+# live:
+#   "p_sale"       chance of at least one sale in 30 days (default: the promise
+#                  of the product is getting someone from 0 to their first sale)
+#   "ev"           expected 30-day revenue
+#   "ev_per_hour"  expected revenue per creator-hour
+#   "sharpe"       mean over standard deviation of revenue per creator-hour
+# Ties are broken by expected revenue per creator-hour.
+RANKING_METRICS: Tuple[str, ...] = ("p_sale", "ev", "ev_per_hour", "sharpe")
+RANKING_METRIC: str = "p_sale"
+
+# ASSUMPTION: two products whose chance of a first sale agrees to this many
+# decimals (2 = the same whole percent, which is what the ticket shows) count
+# as tied and are ordered by revenue per creator-hour instead.
+RANKING_TIE_DECIMALS: int = 2
+
+# Winner's curse correction (Smith and Winkler 2006, "The Optimizer's Curse",
+# Management Science 52(3)): the option that ranks first on noisy estimates
+# tends to be one whose estimate came out too high. After ranking, the top
+# RESIMULATE_TOP_N products are simulated again on an independent random
+# stream. Those fresh numbers, which played no part in the selection, are the
+# headline figures on their tickets; the selection-run numbers are kept next to
+# them. This removes the selection bias that comes from Monte Carlo noise. It
+# cannot remove bias from the inputs themselves (an over-generous fit score
+# still flatters a product); the shrinkage toward the prior is the guard there.
+# Set to 0 to switch the correction off.
+RESIMULATE_TOP_N: int = 2
 
 # ---------------------------------------------------------------------------
 # PORTFOLIO (heuristic, not an optimiser)
@@ -246,16 +359,23 @@ CALIBRATION_VIEW_RATE: Dict[str, float] = {
 # ASSUMPTION: creator-to-creator lognormal spread of that view rate.
 CALIBRATION_VIEW_RATE_SIGMA: float = 0.5
 
-# ASSUMPTION: product type mix of the synthetic population. Chosen so that the
-# sales-weighted average price lands near Stan's $67 overall average.
+# ASSUMPTION: product type mix of the synthetic population (share of creators
+# whose product is of each type). Chosen so that the population's
+# sales-weighted average price lands near Stan's $67 overall average and its
+# unit split across downloads, courses and memberships is close to Stan's
+# 2.2M : 300K : 236K.
 CALIBRATION_PRODUCT_MIX: Dict[str, float] = {
-    "download": 0.45,
-    "course": 0.15,
-    "meeting": 0.15,
+    "download": 0.40,
+    "course": 0.17,
+    "meeting": 0.18,
     "membership": 0.10,
-    "webinar": 0.05,
-    "community": 0.10,
+    "webinar": 0.06,
+    "community": 0.09,
 }
+
+# ASSUMPTION: target segment shares in the population follow Beta(a, b), then
+# the floor. Beta(2, 2) has mean 0.5, the neutral share.
+CALIBRATION_SEGMENT_SHARE_BETA: Tuple[float, float] = (2.0, 2.0)
 
 # ASSUMPTION: fit scores in the population follow Beta(a, b). Beta(2, 2) has
 # mean 0.5, which is the neutral fit.
@@ -305,13 +425,22 @@ class ModelConfig:
     reach_sigma_fallback: float = REACH_SIGMA_FALLBACK
     reach_sigma_bounds: Tuple[float, float] = REACH_SIGMA_BOUNDS
     promo_view_correlation: float = PROMO_VIEW_CORRELATION
+    segment_relevance_factor: float = SEGMENT_RELEVANCE_FACTOR
+    segment_share_floor: float = SEGMENT_SHARE_FLOOR
 
     tier_typical_monthly_reach: Dict[str, float] = field(
         default_factory=lambda: dict(TIER_TYPICAL_MONTHLY_REACH)
     )
+    tier_log10_midpoints: Dict[str, float] = field(
+        default_factory=lambda: dict(TIER_LOG10_MIDPOINTS)
+    )
+    interpolate_tiers: bool = INTERPOLATE_TIERS
     price_elasticity: float = PRICE_ELASTICITY
+    format_conversion_multiplier: Dict[str, float] = field(
+        default_factory=lambda: dict(FORMAT_CONVERSION_MULTIPLIER)
+    )
     fit_multiplier_range: Tuple[float, float] = FIT_MULTIPLIER_RANGE
-    shrinkage_pseudo_viewers: float = SHRINKAGE_PSEUDO_VIEWERS
+    prior_pseudo_sales: float = PRIOR_PSEUDO_SALES
     conversion_bounds: Tuple[float, float] = CONVERSION_BOUNDS
 
     weeks_per_month: float = WEEKS_PER_MONTH
@@ -322,6 +451,10 @@ class ModelConfig:
     n_draws: int = N_DRAWS
     fan_days: int = FAN_DAYS
     fan_decay_tau_days: float = FAN_DECAY_TAU_DAYS
+
+    ranking_metric: str = RANKING_METRIC
+    ranking_tie_decimals: int = RANKING_TIE_DECIMALS
+    resimulate_top_n: int = RESIMULATE_TOP_N
 
     kelly_fraction: float = KELLY_FRACTION
     kelly_cap: float = KELLY_CAP
@@ -340,6 +473,7 @@ class ModelConfig:
     calibration_product_mix: Dict[str, float] = field(
         default_factory=lambda: dict(CALIBRATION_PRODUCT_MIX)
     )
+    calibration_segment_share_beta: Tuple[float, float] = CALIBRATION_SEGMENT_SHARE_BETA
     calibration_fit_beta: Tuple[float, float] = CALIBRATION_FIT_BETA
     calibration_hours_range: Tuple[float, float] = CALIBRATION_HOURS_RANGE
     calibration_tolerance: float = CALIBRATION_TOLERANCE

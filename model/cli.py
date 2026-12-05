@@ -1,6 +1,6 @@
 """Command line interface.
 
-    python -m model run PROFILE.json [--seed N] [--json] [--out tickets.json]
+    python -m model run PROFILE.json [--seed N] [--rank-by METRIC] [--json] [--out FILE]
     python -m model calibrate [--suggest]
 
 ``run`` prints the plain-text summary by default. With ``--json`` it prints only
@@ -17,7 +17,7 @@ from dataclasses import replace
 from typing import List, Optional
 
 from .calibration import calibrate, format_calibration_table, suggest_typical_reach
-from .priors import DEFAULT_CONFIG, ModelConfig
+from .priors import DEFAULT_CONFIG, RANKING_METRICS, ModelConfig
 from .profile import ProfileError, load_profile
 from .report import run_model
 
@@ -29,8 +29,9 @@ def _config_from_args(args: argparse.Namespace) -> ModelConfig:
         ("draws", "n_draws"),
         ("promotions", "planned_promotions"),
         ("overlap", "overlap_discount"),
-        ("pseudo_viewers", "shrinkage_pseudo_viewers"),
+        ("pseudo_sales", "prior_pseudo_sales"),
         ("elasticity", "price_elasticity"),
+        ("rank_by", "ranking_metric"),
     ):
         value = getattr(args, arg_name, None)
         if value is not None:
@@ -54,8 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--draws", type=int, default=None, help="Monte Carlo draws per product")
     run.add_argument("--promotions", type=float, default=None, help="planned promotion posts")
     run.add_argument("--overlap", type=float, default=None, help="overlap discount, 0 to 1")
-    run.add_argument("--pseudo-viewers", type=float, default=None, help="prior strength m")
+    run.add_argument("--pseudo-sales", type=float, default=None, help="prior strength in pseudo-sales")
     run.add_argument("--elasticity", type=float, default=None, help="price elasticity")
+    run.add_argument(
+        "--rank-by",
+        choices=RANKING_METRICS,
+        default=None,
+        help="ranking metric (default p_sale: chance of at least one sale)",
+    )
 
     cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")
     cal.add_argument("--seed", type=int, default=0)

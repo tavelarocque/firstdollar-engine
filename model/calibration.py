@@ -19,9 +19,9 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from . import priors
-from .conversion import prior_mean_conversion, tier_base_conversion, tier_label
+from .conversion import base_conversion, prior_mean_conversion, tier_label
 from .priors import DEFAULT_CONFIG, ModelConfig
-from .simulate import lognormal_reach, stream
+from .simulate import lognormal_reach, segment_multiplier, stream
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,9 @@ def simulate_population(
         config.calibration_view_rate_sigma * rng.standard_normal(n)
     )
     avg_views = followers * view_rate
-    centre = avg_views * config.planned_promotions * config.overlap_discount
+    share = rng.beta(*config.calibration_segment_share_beta, size=n)
+    _used, share_multiplier = segment_multiplier(share, config)
+    centre = avg_views * config.planned_promotions * config.overlap_discount * share_multiplier
     reach = lognormal_reach(centre, config.reach_sigma_fallback, rng.standard_normal(n))
 
     types = list(config.calibration_product_mix.keys())
@@ -58,10 +60,11 @@ def simulate_population(
     type_index = rng.choice(len(types), size=n, p=weights / weights.sum())
     price = np.array([config.avg_per_sale[t] for t in types])[type_index]
     fit = rng.beta(*config.calibration_fit_beta, size=n)
+    fmt = np.array([config.format_conversion_multiplier.get(t, 1.0) for t in types])[type_index]
 
-    p0 = prior_mean_conversion(tier_base_conversion(tier, config), price, fit, config)
-    m = config.shrinkage_pseudo_viewers
-    conversion = rng.beta(p0 * m, (1.0 - p0) * m)
+    p0 = prior_mean_conversion(base_conversion(followers, config), price, fit, config, fmt)
+    pseudo_sales = config.prior_pseudo_sales
+    conversion = rng.beta(pseudo_sales, pseudo_sales / p0 - pseudo_sales)
     sales = rng.poisson(reach * conversion).astype(float)
 
     hours = rng.uniform(*config.calibration_hours_range, size=n)
@@ -113,13 +116,14 @@ def suggest_typical_reach(
     config: ModelConfig = DEFAULT_CONFIG,
     n_per_tier: int = 400_000,
     seed: int = 0,
-    iterations: int = 4,
+    iterations: int = 12,
 ) -> Dict[str, float]:
     """Tune TIER_TYPICAL_MONTHLY_REACH so each tier reproduces Stan's figure.
 
-    Simulated revenue is close to inversely proportional to the typical reach
-    assumption, so rescaling by simulated / target converges in a few rounds.
-    Paste the result into priors.py.
+    Simulated revenue in a tier is close to inversely proportional to that
+    tier's typical reach. Because of the interpolation a tier also leans a
+    little on its neighbours' values, so the rescaling by simulated / target is
+    repeated until it settles. Paste the result into priors.py.
     """
     reach = dict(config.tier_typical_monthly_reach)
     for _ in range(iterations):

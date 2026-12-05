@@ -59,12 +59,12 @@ Legend: **required** means the model refuses to run without it and tells you wha
 | Field | Type | Status | Used for |
 |---|---|---|---|
 | `platform` | string | display | For example `instagram`, `linkedin`. |
-| `followers` | number, 0 or more | **required** | Picks the Stan follower tier, which sets the conversion prior. |
+| `followers` | number, 0 or more | **required** | Sets the conversion prior, interpolated smoothly between Stan's follower tiers. |
 | `avg_views_per_post` | number, above 0 | **required** | Reach centre = this x planned promotions x overlap discount. |
 | `std_views_per_post` | number, 0 or more | optional | Spread of the reach distribution. If missing, a fallback sigma of 0.5 is used. |
 | `posts_last_90_days` | number | display | Posting cadence. |
 | `engagement_rate` | number 0 to 1 | display | As a fraction, so 4.5% is 0.045. |
-| `segments` | list | optional | Each: `name` (string), `share` (0 to 1), `description`. Products that name the same segment share reach draws. |
+| `segments` | list | optional | Each: `name` (string), `share` (0 to 1), `description`. Effective reach for a product = reach x its segment's share (floored at 0.1) x 2.0. Products that name the same segment share reach draws. |
 | `job_titles`, `industries`, `seniority`, `locations`, `age_bands` | lists | display | Each item: `label` (string), `share` (0 to 1). |
 
 ## past_sales
@@ -74,7 +74,7 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | Field | Type | Status | Used for |
 |---|---|---|---|
 | `count` | number | required if present | Number of sales. |
-| `viewers` | number | required if present | Views that produced those sales. Weight on own data = viewers / (viewers + 2000). |
+| `viewers` | number | required if present | Views that produced those sales. Weight on own data = viewers / (viewers + m), where m = 5 / prior conversion rate (the prior is worth 5 pseudo-sales). |
 | `avg_price` | number | optional | Average price of those sales. If given, past sales are rescaled to each candidate's price with the model's price elasticity. |
 
 ## candidate_products[]
@@ -83,7 +83,7 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 |---|---|---|---|
 | `name` | string | **required** | Must be unique within the profile. |
 | `type` | string | **required** | One of `download`, `course`, `meeting`, `membership`, `webinar`, `community`. Common synonyms are accepted (for example `1:1 call`, `digital download`, `workshop`). |
-| `target_segment` | string | optional | Should match a `segments[].name`. Defaults to `all`. |
+| `target_segment` | string | optional | Should match a `segments[].name`, whose share scales the product's reach. If missing or not listed, the share is treated as neutral (0.5) and a warning is raised. |
 | `thesis` | string | display | Why this person, why this buyer. |
 | `fit_score` | number 0 to 1 | **required** | From the interview. 0.5 is neutral. Maps to a conversion multiplier of 0.5 to 1.5. |
 | `price` | number, above 0 | optional | Defaults to the Stan average per sale for the type. |
@@ -107,8 +107,10 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | Field | Notes |
 |---|---|
 | `model_version`, `seed`, `n_draws`, `horizon_days` | Run metadata. The seed is always recorded, so any run can be repeated. |
+| `ranking_metric`, `ranking_tie_break`, `rank_basis` | How tickets are ordered: `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`; ties broken by revenue per creator-hour; ranks come from the selection run. |
 | `creator`, `audience`, `constraints`, `hours_budget_30_days` | Echo of the inputs that matter, plus the Stan tier. |
-| `tickets` | Trade tickets, sorted by expected 30-day revenue, highest first. |
+| `tickets` | Trade tickets, best first by the ranking metric. Infeasible products are last. |
+| `winners_curse` | Winner's curse check: `winner`, `metric`, `selection_estimate`, `resimulated_estimate`, `change`, `relative_change`, `expected_revenue` (`selection`, `resimulated`, `change`), `resimulated` (names), `reference`. Null if the correction is off. |
 | `best_pair` | The pair with the best Sharpe-like ratio (heuristic), or null. |
 | `pairs` | Up to 10 pairs, best first. |
 | `assumptions` | The settings used for this run. |
@@ -122,12 +124,15 @@ Leave as `null` (or all fields null) if the creator has never sold anything.
 | `rank`, `name`, `type`, `target_segment`, `segment_share`, `thesis`, `fit_score` | Identity. |
 | `feasible` | False for meetings when calls are off or there are no hours. |
 | `price`, `price_source` | `stan_type_average` or `profile`. |
+| `resimulated` | True for the top 2: their headline figures below come from a fresh, independent re-simulation. |
+| `selection_run` | For re-simulated tickets, the figures from the run that ranked them (same keys as the headline figures). Otherwise null. |
 | `revenue` | `mean`, `median`, `p10`, `p90`, `std` of 30-day revenue in dollars. |
-| `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. |
+| `expected_sales`, `p_at_least_one_sale`, `p_hit_income_target` | Counts and probabilities. The chance of a sale integrates the Poisson step exactly, so it is steadier than counting draws. |
 | `creator_hours`, `revenue_per_creator_hour`, `within_time_budget` | Time cost. |
+| `sharpe_like`, `ranking_metric_value` | Mean over spread of revenue per creator-hour, and the value of whichever metric ranked the tickets. |
 | `capacity`, `p_capacity_binds` | Meeting cap and how often demand exceeds it. |
-| `reach` | `centre`, `sigma`, `p10`, `p50`, `p90`. |
-| `conversion` | `tier`, `tier_base`, `price_factor`, `fit_factor`, `prior_mean`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
+| `reach` | `audience_centre` (before the segment), `segment_share_used`, `segment_multiplier`, `centre` (effective), `sigma`, `p10`, `p50`, `p90`. |
+| `conversion` | `tier`, `revenue_anchor`, `typical_reach`, `base_conversion` (all interpolated to the follower count), `price_factor`, `fit_factor`, `format_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
 | `key_risk`, `notes` | Plain sentences. |
 | `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
 
