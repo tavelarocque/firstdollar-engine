@@ -18,6 +18,7 @@ from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
 from .launch import launch_timeline, sanity_band, sanity_flag
 from .stability import outreach_sensitivity, rank_stability
+from .surface import decision_surface
 from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
@@ -1219,11 +1220,14 @@ def run_model(
     pairs = rank_pairs(selection, config)
     stability = rank_stability(profile, selection, config, seed) if config.stability else None
     key = None
+    surface = None
     if sims:
         name = sims[0].product.name
         run = CONFIRMATION_RUN if name in fresh else SELECTION_RUN
         key = outreach_sensitivity(profile, fresh.get(name, sims[0]), config, seed, run=run)
+        surface = decision_surface(profile, fresh.get(name, sims[0]), config, seed, run=run)
     report = build_report(profile, sims, pairs, config, seed, fresh, stability, key)
+    report["surface"] = surface
     if include_calibration:
         report["calibration"] = calibration_summary(config)
     return report

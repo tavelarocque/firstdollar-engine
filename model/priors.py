@@ -633,6 +633,20 @@ STABILITY_GRID_POINTS: int = 21
 STABILITY_DRAWS: int = 2_000
 
 # ---------------------------------------------------------------------------
+# DECISION SURFACE (reported for the #1 product, not used in the ranking)
+# ---------------------------------------------------------------------------
+# P(first sale) and expected revenue over a grid of price and reach for the
+# #1 ticket, everything else held fixed. Reach is the expected promo
+# impressions, or the warm contacts when the creator has no audience.
+# SETTING: switch, grid size, draws per grid point, the span either side of
+# the current value (0.25x to 4x) and the price clamp ($5 to $500).
+SURFACE: bool = True
+SURFACE_POINTS: int = 12
+SURFACE_DRAWS: int = 2_000
+SURFACE_SPAN: Tuple[float, float] = (0.25, 4.0)
+SURFACE_PRICE_CLAMP: Tuple[float, float] = (5.0, 500.0)
+
+# ---------------------------------------------------------------------------
 # WARM NETWORK
 # ---------------------------------------------------------------------------
 #
@@ -1104,6 +1118,11 @@ class ModelConfig:
     experience_fit_shift: float = EXPERIENCE_FIT_SHIFT
     fit_spread_warning: float = FIT_SPREAD_WARNING
     stability: bool = STABILITY
+    surface: bool = SURFACE
+    surface_points: int = SURFACE_POINTS
+    surface_draws: int = SURFACE_DRAWS
+    surface_span: Tuple[float, float] = SURFACE_SPAN
+    surface_price_clamp: Tuple[float, float] = SURFACE_PRICE_CLAMP
     stability_runs: int = STABILITY_RUNS
     stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
     stability_experience_range: float = STABILITY_EXPERIENCE_RANGE

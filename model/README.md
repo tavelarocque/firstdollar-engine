@@ -28,7 +28,7 @@ Demo safety net: `-m demo` reruns the demo profiles exactly as the CLI does at s
 
 `run` prints a plain-text summary. With `--json` it prints only the full output as JSON: tickets with their drivers and fan chart data, the best pair, the winner's curse check, the calibration summary and the text summary. An app in any language can shell out and parse stdout. Exit code 2 means the profile is invalid; the problems are listed on stderr.
 
-`--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). `--reach-source auto|posts|profile|tier` picks where reach comes from. `--cart-close` closes the cart on day 7 of the launch timeline. `--ai-assisted` cuts the writing and graphics share of creation hours by 30% (an assumption; recording and live delivery are never cut). Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
+`--rank-by p_sale|ev|ev_per_hour|sharpe` switches the ranking metric (default `p_sale`, the chance of at least one sale). `--reach-source auto|posts|profile|tier` picks where reach comes from. `--cart-close` closes the cart on day 7 of the launch timeline. `--no-surface` skips the decision surface (P(first sale) and expected revenue for the #1 product over a 12 x 12 grid of price and reach, `surface` in the JSON). `--ai-assisted` cuts the writing and graphics share of creation hours by 30% (an assumption; recording and live delivery are never cut). Other flags for sensitivity checks: `--draws`, `--promotions`, `--overlap`, `--pseudo-sales`, `--elasticity`.
 
 ## Examples
 
