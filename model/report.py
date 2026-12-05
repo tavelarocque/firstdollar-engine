@@ -571,7 +571,9 @@ def build_ticket(
         "fan_chart": {
             "day": sim.fan_chart["day"],
             "p10": [_money(v) for v in sim.fan_chart["p10"]],
+            "p25": [_money(v) for v in sim.fan_chart["p25"]],
             "p50": [_money(v) for v in sim.fan_chart["p50"]],
+            "p75": [_money(v) for v in sim.fan_chart["p75"]],
             "p90": [_money(v) for v in sim.fan_chart["p90"]],
         },
     }

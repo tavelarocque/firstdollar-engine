@@ -47,7 +47,7 @@ from .profile import Audience, CandidateProduct, Constraints, Profile, normalise
 from .signals import purchasing_power_factor, resolve_reach
 from .warm import outreach_expected_sales, warm_conversion_factor
 
-PERCENTILES = (10.0, 50.0, 90.0)
+PERCENTILES = (10.0, 25.0, 50.0, 75.0, 90.0)
 
 SELECTION_RUN = "selection"
 CONFIRMATION_RUN = "confirmation"
@@ -207,8 +207,10 @@ def _fan_chart(cumulative_revenue: np.ndarray) -> Dict[str, List[float]]:
     return {
         "day": list(range(bands.shape[1])),
         "p10": [float(v) for v in bands[0]],
-        "p50": [float(v) for v in bands[1]],
-        "p90": [float(v) for v in bands[2]],
+        "p25": [float(v) for v in bands[1]],
+        "p50": [float(v) for v in bands[2]],
+        "p75": [float(v) for v in bands[3]],
+        "p90": [float(v) for v in bands[4]],
     }
 
 

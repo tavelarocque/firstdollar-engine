@@ -477,8 +477,12 @@ export type FanChart = {
   day: number[];
   /** 10th percentile of cumulative revenue by day. */
   p10: number[];
+  /** 25th percentile of cumulative revenue by day. */
+  p25: number[];
   /** Median cumulative revenue by day. */
   p50: number[];
+  /** 75th percentile of cumulative revenue by day. */
+  p75: number[];
   /** 90th percentile of cumulative revenue by day. */
   p90: number[];
 };

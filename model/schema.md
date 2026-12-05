@@ -282,7 +282,7 @@ The fit score is uncertain, so each Monte Carlo draw samples it from a beta dist
 | `conversion` | Purchases per promo impression: `tier`, `revenue_anchor`, `typical_reach` (typical views per post from the power-law curve x 6 x 0.6), `conversion_adjustment` (the tuned calibration factor), `base_conversion` (all at the follower count), `price_factor` (clipped to 0.5 to 1.5), `price_factor_unclipped`, `fit_factor` (after shrinkage), `format_factor`, `segment_share_used`, `segment_factor`, `purchasing_power_factor`, `warm_network_factor`, `stacked_multiplier`, `clip_factor`, `prior_mean`, `prior_pseudo_sales`, `prior_pseudo_viewers`, `posterior_mean`, `weight_on_own_data`, `alpha`, `beta`. |
 | `drivers` | Waterfall from the base rate to the final rate, see below. |
 | `key_risk`, `notes` | Plain sentences. |
-| `fan_chart` | `day` (0 to 30), `p10`, `p50`, `p90`: cumulative revenue by day. |
+| `fan_chart` | `day` (0 to 30), `p10`, `p25`, `p50`, `p75`, `p90`: cumulative revenue by day, all from the same draws. |
 
 ## tickets[].drivers
 

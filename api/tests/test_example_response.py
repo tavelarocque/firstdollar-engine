@@ -49,7 +49,7 @@ class ExampleResponseTest(unittest.TestCase):
         self.assertIn("within_time_budget", top)
         self.assertIn("hours_budget_30_days", doc)
         self.assertEqual(sorted(top["launch"]), ["cart_close_day", "days", "expected_sales"])
-        self.assertEqual(sorted(top["fan_chart"]), ["day", "p10", "p50", "p90"])
+        self.assertEqual(sorted(top["fan_chart"]), ["day", "p10", "p25", "p50", "p75", "p90"])
 
 
 if __name__ == "__main__":
