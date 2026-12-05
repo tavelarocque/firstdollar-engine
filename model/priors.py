@@ -758,10 +758,14 @@ CALLS_PER_HOUR: float = 1.0
 # range the rank stability check draws from. The hours budget rule is
 # unchanged: hours_per_week x WEEKS_PER_MONTH.
 #
-# Download, a PDF guide of about 5,000 words: 12 h (4 to 25). Orbit Media's
-# 2026 blogger survey (n = 1,042) puts writing speed at about 400 words an
-# hour. Templates and checklists: 5 h (1 to 10), a rule of thumb only.
-# SOURCED (guide: Orbit Media 2026). ASSUMPTION (template: rule of thumb).
+# Download, a short PDF guide of about 5,000 words: 12 h (4 to 25).
+# SOURCED (short-guide case): Orbit Media's 2026 blogger survey (n = 1,042,
+# self-reported, 92% use AI) puts a 1,312-word post at about 3 h 20 min, about
+# 390 words an hour, so 5,000 words is about 12.8 h of writing.
+# https://www.orbitmedia.com/blog/blogging-statistics/
+# A longer guide of about 10,000 words plus layout would take about 18 to 30 h;
+# the stability range (4 to 25 h) reaches into that, though not its top end.
+# Templates and checklists: 5 h (1 to 10). ASSUMPTION (template: rule of thumb).
 DOWNLOAD_HOURS: Dict[str, float] = {"guide": 12.0, "template": 5.0}
 DOWNLOAD_HOURS_RANGE: Dict[str, Tuple[float, float]] = {"guide": (4.0, 25.0), "template": (1.0, 10.0)}
 # ASSUMPTION: a download is a guide unless the profile says "template".
@@ -800,9 +804,14 @@ MEETING_PREP_HOURS: float = 0.5
 
 # --ai-assisted (off by default): cut the writing and graphics share of the
 # creation hours by AI_WRITING_CUT. Never recording or live delivery.
-# ASSUMPTION: 30% (range 20 to 40%). Noy and Zhang 2023, Science (randomised:
-# about 40% faster on writing tasks); ATD 2025 survey (37% say AI greatly
-# reduced design time); Tucker 2025 estimate (about 18% on a full course).
+# ASSUMPTION: 30% (range 20 to 40%), informed by:
+#   Noy and Zhang 2023, Science: randomised trial, n = 453 professionals, 40%
+#   less time on writing tasks with ChatGPT.
+#   https://conference.nber.org/conf_papers/f184551.pdf
+#   Dell'Acqua et al. 2023, BCG field experiment: 758 consultants, 25% faster
+#   on tasks inside the AI frontier.
+#   ATD 2025 survey (37% say AI greatly reduced design time); Tucker 2025
+#   estimate (about 18% on a full course).
 # SETTING: switch for --ai-assisted (off by default; the demo turns it on).
 AI_ASSISTED: bool = False
 # ASSUMPTION: the 30% cut and its 20 to 40% range (sources above).
