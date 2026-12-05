@@ -17,6 +17,7 @@ import html
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -1191,8 +1192,38 @@ def hours_ai_assisted(report):
     return any(isinstance(t, dict) and dig(t, "hours", "ai_assisted") is True for t in report.get("tickets") or [])
 
 
-def render_table(report, charted_names):
+def ideas_label(report, profile):
+    """'Ideas: Stanley (Stan AI)' when the products carry a source, from the output or the profile."""
+    by_name = {}
+    for product in (profile or {}).get("candidate_products") or []:
+        if isinstance(product, dict) and isinstance(product.get("name"), str):
+            by_name[product["name"]] = product.get("source")
+    found, missing = [], 0
+    for ticket in report.get("tickets") or []:
+        source = ticket.get("source") or by_name.get(ticket.get("name"))
+        if not isinstance(source, str) or not source.strip():
+            missing += 1
+            continue
+        # Drop a trailing date such as ", Dec 5 2026" or ", 2026-12-05".
+        source = re.sub(r",\s*([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{4}-\d{2}-\d{2})\s*$", "", source.strip())
+        if source not in found:
+            found.append(source)
+    if not found:
+        return ""
+    text = "Ideas: " + ", ".join(found)
+    if missing:
+        text += " (%d of %d products)" % (len(report["tickets"]) - missing, len(report["tickets"]))
+    return text
+
+
+def render_table(report, charted_names, profile=None, rows_shown=None):
     in_budget, over, ruled_out = group_tickets(report["tickets"])
+    hidden = []
+    if isinstance(rows_shown, int) and rows_shown >= 0 and len(in_budget) + len(over) > rows_shown:
+        listed = (in_budget + over)[:rows_shown]
+        hidden = (in_budget + over)[rows_shown:]
+        in_budget = [t for t in in_budget if any(t is x for x in listed)]
+        over = [t for t in over if any(t is x for x in listed)]
     feasible_tickets = in_budget + over
     saturated = p_sale_saturated(in_budget)
     p90s = [dig(t, "revenue", "p90") for t in feasible_tickets]
@@ -1219,13 +1250,18 @@ def render_table(report, charted_names):
             index += 1
             rows.append(_ticket_row(ticket, index, group, charted_names, saturated, scale_max,
                                     per_hour_max, has_per_hour, sanity.get(id(ticket)), has_sanity))
+        if group == "over" and hidden:
+            rows.append(_more_row(hidden, columns))
 
+    rule = report.get("ranking_rule")
+    rule = rule.strip() if isinstance(rule, str) else ""
+    ideas = ideas_label(report, profile)
     metric = report.get("ranking_metric")
     ranked_by = RANK_LABELS.get(metric, metric)
     hint_bits = []
     if ranked_by:
         hint_bits.append("ranked by %s" % ranked_by)
-    if over and report.get("budget_binds") is not False:
+    if (over or any(t.get("within_time_budget") is False for t in hidden)) and report.get("budget_binds") is not False:
         hint_bits.append("products that fit the time budget first")
     horizon = report.get("horizon_days") or 30
 
@@ -1253,7 +1289,7 @@ def render_table(report, charted_names):
         ) % ((" (%s less on those parts)" % fmt_pct(cut)) if is_number(cut) and 0 < cut < 1 else "")
     return (
         '<section class="block">'
-        '<div class="strip"><span>Trade tickets</span><span>%s</span></div>'
+        '<div class="strip"><span>Trade tickets%s</span><span%s>%s</span></div>'
         '<div class="table-wrap"><table class="tickets%s">'
         '<thead><tr>'
         '<th class="c-rank">#</th><th class="c-prod">Product</th><th class="c-fmt">Format</th>'
@@ -1262,9 +1298,26 @@ def render_table(report, charted_names):
         '</tr></thead><tbody>%s</tbody></table></div>%s%s'
         '</section>'
     ) % (
+        ' <span class="ideas">%s</span>' % esc(ideas) if ideas else "",
+        ' title="%s"' % esc(rule) if rule else "",
         esc(", ".join(hint_bits)), " saturated" if saturated else "",
         lead, sanity_head, "".join(rows), notes_html, saturated_html,
     )
+
+
+def _more_row(hidden, columns):
+    """One row naming the feasible products the table leaves out, with their chance of a first sale."""
+    parts = []
+    for ticket in hidden:
+        bit = esc(ticket.get("name") or "unnamed")
+        p_sale = ticket.get("p_at_least_one_sale")
+        if is_number(p_sale):
+            bit += ' <b>%s</b>' % fmt_prob(p_sale)
+        if ticket.get("within_time_budget") is False:
+            bit += ' <i>over budget</i>'
+        parts.append('<span class="more-item">%s</span>' % bit)
+    return ('<tr class="more"><td colspan="%d"><span class="more-label">%d more considered:</span> %s</td></tr>'
+            % (columns, len(hidden), " &middot; ".join(parts)))
 
 
 def _ticket_row(ticket, index, group, charted_names, saturated, scale_max, per_hour_max,
@@ -2134,6 +2187,13 @@ table.tickets{width:100%;border-collapse:collapse}
   border-right:1px solid var(--ink3)}
 .san-dot{position:absolute;top:.05rem;width:.6rem;height:.6rem;margin-left:-.3rem;border-radius:50%;background:var(--ink);
   box-shadow:0 0 0 2px var(--bg)}
+.strip span.ideas{margin-left:1.2em;padding:.1em .6em;border:1px solid var(--rule2);color:var(--ink2);letter-spacing:.06em}
+.tickets tr.more td{padding:.55rem .75rem;color:var(--ink2);font-size:.86rem;border-bottom:1px solid var(--rule)}
+.tickets tr.more .more-label{font-family:var(--mono);font-size:.66rem;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--ink2);margin-right:.6em}
+.tickets tr.more .more-item{white-space:nowrap}
+.tickets tr.more b{font-family:var(--mono);font-weight:500;color:var(--ink);margin-left:.3em}
+.tickets tr.more i{font-style:normal;color:var(--red-ink);font-size:.85em;margin-left:.3em}
 .tickets tr.infeasible td{opacity:.55}
 .tickets tr.infeasible td.c-risk{color:var(--ink);opacity:1}
 .tickets tr.infeasible td.c-rph{background:none;box-shadow:none}
@@ -2465,13 +2525,13 @@ JS = r"""
 """
 
 
-def render_page(report, profile=None, top=2, free_y=False, title=None, present=False):
+def render_page(report, profile=None, charts=2, free_y=False, title=None, present=False, rows=None):
     """Return the full HTML document as a string."""
     check_report(report)
     profile = profile if isinstance(profile, dict) else None
     factors = find_factors(report, profile)
     niche = find_niche(report, profile)
-    charted = pick_charted(report["tickets"], max(0, top))
+    charted = pick_charted(report["tickets"], max(0, charts))
     charted_names = set(t.get("name") for t in charted)
     creator = report.get("creator") or dig(profile or {}, "creator") or {}
     page_title = title or ("Tear sheet: %s" % (creator.get("handle") or creator.get("name") or "creator"))
@@ -2480,9 +2540,9 @@ def render_page(report, profile=None, top=2, free_y=False, title=None, present=F
     screens = [
         render_header(report, profile, niche) + render_asset(report, profile, present),
         render_factors(factors),
-        render_table(report, charted_names),
+        render_table(report, charted_names, profile, rows),
         render_drivers(report),
-        render_charts(report, charted, free_y) if top > 0 else "",
+        render_charts(report, charted, free_y) if charts > 0 else "",
     ]
     screens = [part for part in screens if part]
     body = "".join(
@@ -2512,7 +2572,10 @@ def build_parser():
     parser.add_argument("--present", action="store_true",
                         help="presentation mode: larger type, fewer secondary stats, one section per screen")
     parser.add_argument("-o", "--out", default=DEFAULT_OUT, help="output HTML file (default: model_report/report.html)")
-    parser.add_argument("--top", type=int, default=2, help="number of fan charts (default 2)")
+    parser.add_argument("--top", type=int, default=None,
+                        help="show only the first N feasible products in the ticket table; the rest go in one "
+                             "'N more considered' row (default: all)")
+    parser.add_argument("--charts", type=int, default=2, help="number of fan charts (default 2)")
     parser.add_argument("--free-y", action="store_true", help="give each fan chart its own dollar scale")
     parser.add_argument("--title", default=None, help="browser tab title")
     return parser
@@ -2533,8 +2596,8 @@ def main(argv=None):
         profile = load_json_file(profile_path, "profile JSON") if profile_path else None
         if profile is not None and not isinstance(profile, dict):
             raise InputError("the profile JSON must be an object at the top level")
-        page = render_page(report, profile, top=args.top, free_y=args.free_y, title=args.title,
-                           present=args.present)
+        page = render_page(report, profile, charts=args.charts, free_y=args.free_y, title=args.title,
+                           present=args.present, rows=args.top)
     except InputError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
@@ -2546,7 +2609,7 @@ def main(argv=None):
     with open(out_path, "w", encoding="utf-8") as handle:
         handle.write(page)
 
-    charted = pick_charted(report["tickets"], max(0, args.top))
+    charted = pick_charted(report["tickets"], max(0, args.charts))
     print("wrote %s (%.0f KB, %d tickets, %d fan charts)" % (
         out_path, len(page.encode("utf-8")) / 1024.0, len(report["tickets"]), len(charted)))
     if not find_niche(report, profile):

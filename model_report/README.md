@@ -63,7 +63,8 @@ open model_report/report.html
 | `--profile PROFILE.json` | the `--run` profile | Profile to read the display-only fields from. |
 | `-o`, `--out FILE` | `model_report/report.html` | Where to write the page. |
 | `--present` | off | Presentation mode: larger type, fewer secondary stats, one section per screen. |
-| `--top N` | 2 | How many fan charts to draw (the first N feasible tickets). |
+| `--top N` | all | Show only the first N feasible products in the ticket table. The rest go in one row, for example "4 more considered:", with each one's chance of a first sale and "over budget" where it applies. Ruled-out products are still listed. |
+| `--charts N` | 2 | How many fan charts to draw (the first N feasible tickets). |
 | `--free-y` | off | Give each fan chart its own dollar scale. By default they share one scale so the charts can be compared by eye. |
 | `--title TEXT` | `Tear sheet: HANDLE` | Browser tab title. |
 
@@ -91,6 +92,9 @@ Every piece below is drawn only when its data is in the input. A missing piece l
    - P(first sale) is green at 50% or more and red below. The tick on its bar marks 50%. A chance of 99.5% or more is printed as ">99%", never as 100%, and one below 0.5% as "<1%".
    - **When P(first sale) stops separating products.** If every product that fits the budget is at 95% or more (`P_CERTAIN` in the script), the column moves after revenue and $ per hour and is set small, and a quiet line under the table says to compare on expected revenue and $ per hour. A product below 95%, such as a course at 89%, keeps its large amber figure, so the one that differs still stands out.
    - **Sales per 1,000 views.** Implied purchases per 1,000 promotion impressions on a tiny log scale between two reference bounds, cold traffic (0.01) and a warm email list (186). The band is the span between them and the dot is the product. A value outside the bounds is printed in red with "outside the bounds". The column is left out when no ticket has the field.
+   - **Ideas label.** When the products carry a `source` (on the ticket, or on the matching `candidate_products[]` entry in the profile), a small label next to the title names it, for example "Ideas: Stanley (Stan AI)". A trailing date is dropped. If only some products have one, the label says how many.
+   - **Ranking rule.** The engine's `ranking_rule` text is the hover text of the "ranked by" line.
+   - The key risk column shows the engine's `key_risk` for each product, including a risk written into the profile's product.
    - **Hours note.** When the engine's hours assume AI-assisted writing (`assumptions.ai_assisted`, or `tickets[].hours.ai_assisted`), a quiet line under the table says so, with the cut from `assumptions.ai_writing_cut`.
    - **Notes under the table.** The engine's fit-spread warning (`fit_spread.warning`, `fit_spread.experience_warning`, and any `model_warnings`) as small amber notes directly under the table, each once. They also stay in the warnings at the bottom.
    - The bar under p10 to p90 uses one dollar scale for the whole table, with a tick at the median.
@@ -121,7 +125,7 @@ Every piece below is drawn only when its data is in the input. A missing piece l
 - Press `1` to `5` to jump to a screen, `n` for the next one and `p` for the previous one.
 - Secondary detail is hidden so each screen fits: the occupation line, the stats strip under the header, the median column and the format column of the ticket table (the format becomes a tag under the product name), the factor range text, the detail text of the calibration badge, the source lines and the engine's reach note on the audience cards, the thesis lines and the "values as a table" toggles. Key risks are cut to two lines, the sales per 1,000 views unit is dropped from the check line, the launch chart sits beside its title, and waterfall steps that leave the rate unchanged shrink to one small row. Nothing is removed from the normal page.
 
-The screens were checked at 1920 by 1080 with the Marcus profile (6 products in three groups, 11 waterfall steps, 8 factors, plus the stability line, the launch chart and the sales per 1,000 views column). Content ends at about 967 px on the tear sheet, 568 on the factor sheet, 1038 on the tickets, 958 on why this product and 1027 on the fan charts. A profile with many more products, or much longer names, can push a screen past one window; the page then simply scrolls.
+The screens were checked at 1920 by 1080 with the Marcus profile (6 products in three groups, 11 waterfall steps, 8 factors, plus the stability line, the launch chart and the sales per 1,000 views column). Content ends at about 967 px on the tear sheet, 568 on the factor sheet, 1010 on the tickets, 958 on why this product and 1027 on the fan charts. A profile with 10 products fits the tickets screen with `--top 6` (962 px). A profile with many more products, or much longer names, can push a screen past one window; the page then simply scrolls.
 
 ## Where each piece comes from
 
