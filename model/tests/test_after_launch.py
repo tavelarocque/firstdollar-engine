@@ -1,4 +1,4 @@
-"""After launch: keep or pivot, from launch_results.
+"""After launch: keep, pivot or next product, from launch_results.
 
 The verdict runs only when a profile has launch_results; the frozen demo
 outputs must not move by a byte otherwise (apart from the new key, null).
@@ -49,27 +49,31 @@ def test_frozen_demo_outputs_are_byte_identical(name, ai_assisted):
     assert hashlib.sha256(payload).hexdigest() == FROZEN[(name, ai_assisted)]
 
 
-def test_good_launch_keeps_and_flop_pivots():
+def test_good_launch_moves_to_the_next_product_and_flop_pivots():
     good = run_model(load_profile(GOOD), DEMO, seed=42)["after_launch"]
-    assert good["verdict"] == "keep" and good["switch_to"] is None
-    assert good["continue"]["product"] == BANKER
+    assert good["verdict"] == "next_product" and good["switch_to"] == "45-Minute Family Meal Prep system"
+    assert good["continue"]["product"] == BANKER and good["pivot_brief"] is None
     flop = run_model(load_profile(FLOP), DEMO, seed=42)["after_launch"]
     assert flop["verdict"] == "pivot" and flop["switch_to"] == "45-Minute Family Meal Prep system"
     assert flop["launched"][0]["p_rate_at_least_predicted"] < 0.01
-    # A launch that sells as predicted is kept even though a fresh launch of Meal Prep ranks higher.
+    # A launch that sells as predicted keeps selling; a fresh launch of Meal Prep is ahead by more than 2 points.
     assert good["launched"][0]["p_rate_at_least_predicted"] > 0.1
-    assert good["alternatives"][0]["p_first_sale_next_30"] > good["continue"]["p_first_sale_next_30"]
-    assert "no evidence it converts below prediction" in good["reason"]
+    assert good["alternatives"][0]["p_first_sale_next_30"] > good["continue"]["p_first_sale_next_30"] + 0.02
+    assert "sold about as predicted and keeps selling" in good["reason"]
+    assert "Your next best hours: launch 45-Minute Family Meal Prep system to a fresh audience" in good["reason"]
+    assert good["reason"].endswith("It fits your remaining 7.6 hours.")
     assert "Switching to 45-Minute Family Meal Prep system" in flop["reason"]
     # Same views: the flop's posterior sits far below the good launch's.
     assert flop["launched"][0]["posterior"]["mean"] < 0.5 * good["launched"][0]["posterior"]["mean"]
 
 
-def test_flop_without_ai_assistance_keeps_because_nothing_fits_four_hours():
-    flop = run_model(load_profile(FLOP), FAST, seed=42)["after_launch"]
-    assert flop["remaining_hours"] == 4.0
-    assert not any(alt["fits_remaining_hours"] for alt in flop["alternatives"])
-    assert flop["verdict"] == "keep" and "no other product fits your remaining 4 hours" in flop["reason"]
+@pytest.mark.parametrize("example", [GOOD, FLOP])
+def test_without_ai_assistance_both_keep_because_nothing_fits_four_hours(example):
+    block = run_model(load_profile(example), FAST, seed=42)["after_launch"]
+    assert block["remaining_hours"] == 4.0
+    assert not any(alt["fits_remaining_hours"] for alt in block["alternatives"])
+    assert block["verdict"] == "keep" and block["switch_to"] is None
+    assert "no other product fits your remaining 4 hours" in block["reason"]
 
 
 def test_tiny_evidence_is_too_early():
@@ -102,12 +106,15 @@ def test_posterior_moves_toward_the_observed_rate_as_views_grow():
 
 @pytest.mark.parametrize("hours_per_week", [3, 4, 5, 8, 20])
 @pytest.mark.parametrize("ai_assisted", [False, True])
-def test_a_pivot_never_names_a_product_that_does_not_fit(hours_per_week, ai_assisted):
-    profile = marcus_with([{"product": BANKER, "days": 7, "views": 52_378, "sales": 0}], hours_per_week)
+@pytest.mark.parametrize("sales", [0, 11])
+def test_a_switch_never_names_a_product_that_does_not_fit(hours_per_week, ai_assisted, sales):
+    profile = marcus_with([{"product": BANKER, "days": 7, "views": 52_378, "sales": sales}], hours_per_week)
     config = ModelConfig(stability=False, surface=False, ai_assisted=ai_assisted)
     block = run_model(profile, config, seed=42)["after_launch"]
     rows = {row["product"]: row for row in block["alternatives"]}
-    if block["verdict"] == "pivot":
+    assert block["verdict"] in ("keep", "pivot", "next_product")
+    assert (block["pivot_brief"] is not None) == (block["verdict"] == "pivot")
+    if block["verdict"] in ("pivot", "next_product"):
         target = rows[block["switch_to"]]
         assert target["fits_remaining_hours"] and target["feasible"]
         assert target["build_hours"] <= block["remaining_hours"] + 1e-9
@@ -180,10 +187,11 @@ def smaller_marcus_flop(reach_scale, views_scale=1.0):
     return run_model(parse_profile(raw), DEMO, seed=42)["after_launch"]
 
 
-def test_too_little_evidence_against_the_product_keeps_it():
+def test_too_little_evidence_against_the_product_is_not_a_pivot():
     # 9 sales where about 11 were expected: below prediction, but the
-    # predicted rate stays inside the 80% interval, so the product is kept
-    # although an alternative ranks higher. 8 sales crosses the line.
+    # predicted rate stays inside the 80% interval, so the product keeps
+    # selling and the alternative is the next product. 8 sales crosses the
+    # line into a pivot.
     def run(sales):
         return run_model(marcus_with([{"product": BANKER, "days": 7, "views": 52_378, "sales": sales}]), DEMO, seed=42)[
             "after_launch"
@@ -191,7 +199,7 @@ def test_too_little_evidence_against_the_product_keeps_it():
 
     block = run(9)
     assert block["launched"][0]["p_rate_at_least_predicted"] >= 0.1
-    assert block["verdict"] == "keep" and block["pivot_brief"] is None
+    assert block["verdict"] == "next_product" and block["pivot_brief"] is None
     assert block["alternatives"][0]["p_first_sale_next_30"] > block["continue"]["p_first_sale_next_30"]
     below = run(8)
     assert below["launched"][0]["p_rate_at_least_predicted"] < 0.1 and below["verdict"] == "pivot"
@@ -340,3 +348,32 @@ def test_chance_at_least_predicted_includes_the_creator_multiplier():
     good = run_model(load_profile(GOOD), DEMO, seed=42)["after_launch"]["launched"][0]
     assert 0.2 < good["p_rate_at_least_predicted"] < 0.5
     assert good["posterior_with_creator"]["interval_level"] == 0.8
+
+
+def test_within_the_near_tie_band_the_product_is_kept():
+    # Fix the alternatives' chance against continuing: within 2 points, keep; beyond, next product or pivot.
+    from model import after_launch as al
+
+    original = al.simulate_product
+
+    def run(shift, sales):
+        result = [{"product": BANKER, "days": 7, "views": 52_378, "sales": sales}]
+        lead = run_model(marcus_with(result), DEMO, seed=42)["after_launch"]["continue"]["p_first_sale_next_30"]
+
+        def patched(*args, **kwargs):
+            sim = original(*args, **kwargs)
+            if kwargs.get("run") == al.AFTER_LAUNCH_RUN and sim.product.name != BANKER and "reach_factor" in kwargs:
+                sim.p_sale = lead + shift
+            return sim
+
+        al.simulate_product = patched
+        try:
+            return run_model(marcus_with(result), DEMO, seed=42)["after_launch"]
+        finally:
+            al.simulate_product = original
+
+    near = run(0.015, 11)
+    assert near["verdict"] == "keep" and near["switch_to"] is None and "too close to switch" in near["reason"]
+    assert run(0.03, 11)["verdict"] == "next_product"
+    assert run(0.015, 0)["verdict"] == "keep"
+    assert run(0.03, 0)["verdict"] == "pivot"

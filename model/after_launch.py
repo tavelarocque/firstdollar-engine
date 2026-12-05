@@ -1,4 +1,4 @@
-"""After a launch: keep the launched product or pivot to another candidate.
+"""After a launch: keep the launched product, pivot, or launch the next product.
 
 Runs only when the profile has ``launch_results``; otherwise the engine never
 calls it and nothing else in the run changes. Its draws use their own random
@@ -40,14 +40,15 @@ stream family (AFTER_LAUNCH_RUN), so the main run's draws are untouched.
    hours left after the launched products' build (the 30-day budget minus
    their creation hours, floored at 0).
 5. Verdict: "too_early" while the weight on the observed data is below
-   AFTER_LAUNCH_MIN_WEIGHT. Else "pivot" when the launch shows the product
-   converts below prediction (the predicted rate above the posterior's
-   AFTER_LAUNCH_INTERVAL interval) and an option that fits ranks above
-   continuing, by the main ranking's rule (chance of a first sale, near ties
-   within 2 points broken by expected revenue). Else "keep": a fresh launch
-   of another product beats continuing to an audience that has seen the
-   offer, so ranking alone is no evidence against a product that sells as
-   predicted.
+   AFTER_LAUNCH_MIN_WEIGHT. Otherwise the best option that fits the hours
+   left, by the main ranking's rule, is compared with continuing: it "wins"
+   when its chance of a first sale is ahead by more than the near-tie band
+   (2 points). "pivot" when it wins and the launch underperformed (the
+   predicted rate above the AFTER_LAUNCH_INTERVAL interval of the updated
+   rate); "next_product" when it wins and the launch did not underperform
+   (the product keeps selling on its own and the next hours go into the
+   alternative); "keep" otherwise (continuing is best or within the band, or
+   nothing else fits).
 """
 
 from __future__ import annotations
@@ -444,7 +445,8 @@ def after_launch(
         observed += " %s of %s contacts messaged bought; we expected about %s." % (
             _count(r.warm_sales), _count(kept.sent), _about(kept.warm_rate * kept.sent))
     p_at_least = next(row["p_rate_at_least_predicted"] for row in launched_out if row["product"] == r.product)
-    chance = "Chance %s converts as well as predicted: %s." % (r.product, _pct(p_at_least))
+    chance = "Chance %s converts as well as predicted: %s." % (
+        r.product, "under 1%" if p_at_least < 0.005 else _pct(p_at_least))
     if lead.weight < float(config.after_launch_min_weight):
         verdict, switch_to = "too_early", None
         w_min = float(config.after_launch_min_weight)
@@ -452,35 +454,41 @@ def after_launch(
         reason = "%s Too early to judge: the launch data carries %s of the weight and a verdict needs %s. " \
             "Keep promoting %s and rerun after about %s more views." % (
                 observed, _pct(lead.weight), _pct(w_min), lead.result.product, _count(more))
-    elif best_alternative is None or order[0] is best_continue or p_at_least >= tail:
-        # Keep when continuing ranks first, when no other product fits, or when
-        # the launch gives no evidence the product converts below prediction.
-        verdict, switch_to = "keep", None
-        if best_alternative is not None and order[0] is not best_continue:
-            versus = "the launch gives no evidence it converts below prediction (the predicted rate is inside " \
-                "the %s%% interval), so a fresh launch of %s (%s against %s for continuing to an audience " \
-                "that has seen it) is no reason to drop it" % (
-                    _count(100 * float(config.after_launch_interval)), best_alternative.product.name,
-                    _pct(best_alternative.p_sale), _pct(kept_sim.p_sale))
-            reason = "%s %s Keep going with %s: %s." % (observed, chance, r.product, versus)
-        elif best_alternative is not None:
-            versus = "against %s for the best alternative that fits your remaining %s hours (%s)" % (
-                _pct(best_alternative.p_sale), _hours(remaining), best_alternative.product.name)
-            if abs(shown_chance(kept_sim.p_sale) - shown_chance(best_alternative.p_sale)) <= near_tie_units(rule):
-                versus += "; within 2 points, so the higher expected revenue decides ($%s against $%s)" % (
-                    _count(kept_sim.expected_revenue), _count(best_alternative.expected_revenue))
+    else:
+        underperformed = p_at_least < tail
+        margin = None if best_alternative is None else (
+            shown_chance(best_alternative.p_sale) - shown_chance(kept_sim.p_sale))
+        alternative_wins = margin is not None and margin > near_tie_units(rule)
+        if alternative_wins and underperformed:
+            verdict = "pivot"
+            switch_to = best_alternative.product.name
+            reason = "%s %s Switching to %s: %s chance of a first sale in the next 30 days, fits your remaining " \
+                "%s hours (continuing %s: %s)." % (
+                    observed, chance, switch_to, _pct(best_alternative.p_sale), _hours(remaining), r.product,
+                    _pct(kept_sim.p_sale))
+        elif alternative_wins:
+            # The launched product sells as predicted (or better) and stays on sale;
+            # the next hours go into launching the alternative to a fresh audience.
+            verdict = "next_product"
+            switch_to = best_alternative.product.name
+            how = "better than predicted" if p_at_least > 1.0 - tail else "about as predicted"
+            reason = "%s %s %s sold %s and keeps selling. Your next best hours: launch %s to a fresh audience " \
+                "(%s chance of a first sale in the next 30 days vs %s for promoting %s to people who have " \
+                "already seen it). It fits your remaining %s hours." % (
+                    observed, chance, r.product, how, switch_to, _pct(best_alternative.p_sale),
+                    _pct(kept_sim.p_sale), r.product, _hours(remaining))
         else:
-            versus = "and no other product fits your remaining %s hours" % _hours(remaining)
-        if best_alternative is None or order[0] is best_continue:
+            # Continuing is best (or within the near-tie band), or nothing else fits.
+            verdict, switch_to = "keep", None
+            if best_alternative is None:
+                versus = "and no other product fits your remaining %s hours" % _hours(remaining)
+            else:
+                versus = "against %s for the best alternative that fits your remaining %s hours (%s)" % (
+                    _pct(best_alternative.p_sale), _hours(remaining), best_alternative.product.name)
+                if abs(margin) <= near_tie_units(rule):
+                    versus += "; within %g points, too close to switch" % (100 * float(rule.ranking_near_tie))
             reason = "%s %s Keep going with %s: %s chance of a sale in the next 30 days, %s." % (
                 observed, chance, r.product, _pct(kept_sim.p_sale), versus)
-    else:
-        verdict = "pivot"
-        switch_to = best_alternative.product.name
-        reason = "%s %s Switching to %s: %s chance of a first sale in the next 30 days, fits your remaining " \
-            "%s hours (continuing %s: %s)." % (
-                observed, chance, switch_to, _pct(best_alternative.p_sale), _hours(remaining), r.product,
-                _pct(kept_sim.p_sale))
 
     pivot_brief = None
     if verdict == "pivot":

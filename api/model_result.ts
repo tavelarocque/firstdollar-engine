@@ -151,7 +151,7 @@ export type ModelResult = {
   surface: Surface | null;
   /** The referral chain; null unless warm_network.referral.enabled. Reported only, never in the ranking. */
   referral: Referral | null;
-  /** Keep or pivot after a launch; null unless the profile has launch_results. Always the last key. */
+  /** Keep, pivot or next product after a launch; null unless the profile has launch_results. Always the last key. */
   after_launch: AfterLaunch | null;
   /** A few plain-language sentences summarising the result. */
   summary: string;
@@ -981,7 +981,7 @@ export type SurfaceCurrent = {
   expected_se: number;
 };
 
-/** Keep or pivot after a launch (model/after_launch.py). */
+/** Keep, pivot or next product after a launch (model/after_launch.py). */
 export type AfterLaunch = {
   /** One entry per launched product. */
   launched: AfterLaunchLaunched[];
@@ -991,9 +991,9 @@ export type AfterLaunch = {
   alternatives: AfterLaunchOption[];
   /** The 30-day hours budget minus the launched products' creation hours, floored at 0. */
   remaining_hours: number;
-  /** too_early (too little data), keep, or pivot. */
-  verdict: "too_early" | "keep" | "pivot";
-  /** The product to switch to on a pivot; null otherwise. */
+  /** too_early (too little data); pivot (it underperformed and a fitting alternative is ahead by more than 2 points); next_product (it sells as predicted, keeps selling, and a fitting alternative is ahead by more than 2 points: launch that next); keep (otherwise). */
+  verdict: "too_early" | "keep" | "pivot" | "next_product";
+  /** The product to launch next on a pivot or next_product; null otherwise. */
   switch_to: string | null;
   /** One plain-English line with the numbers, for display. */
   reason: string;

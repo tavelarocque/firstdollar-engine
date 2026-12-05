@@ -188,8 +188,17 @@ def run_world(world):
     chosen = None
     if verdict == "keep":
         chosen = cont
-    elif verdict == "pivot":
+    elif verdict in ("pivot", "next_product"):
         chosen = next((o for o in order if o.product.name == block["switch_to"]), None)
+    # Four labels: when continuing loses, pivot if the true rate is below the
+    # prediction (the product underperformed), next_product if it is not.
+    true_rate = world["c"][E["launched"]] * world["h"]
+    if keep:
+        label = "keep"
+    elif true_rate < launched["predicted_rate"]:
+        label = "pivot"
+    else:
+        label = "next_product"
     top_p = max(o.p_sale for o in order)
     regret = None if chosen is None else top_p - chosen.p_sale
     return {
@@ -203,7 +212,7 @@ def run_world(world):
         "weight": launched["weight_on_observed"],
         "verdict": verdict,
         "switch_to": block["switch_to"],
-        "truth": "keep" if keep else "pivot",
+        "truth": label,
         "truth_best": order[0].product.name,
         "true_p_continue": cont.p_sale,
         "true_p_best_alternative": None if best_alt is None else best_alt.p_sale,
@@ -260,12 +269,13 @@ def rates(rows):
     n = len(rows)
     decided = [r for r in rows if r["verdict"] != "too_early"]
     count = Counter((r["verdict"], r["truth"]) for r in rows)
-    right = count[("keep", "keep")] + count[("pivot", "pivot")]
+    right = sum(v for (said, true), v in count.items() if said == true)
     regrets = [r["regret_points"] for r in decided]
     return {
         "worlds": n,
         "truth_pivot_share": round(sum(r["truth"] == "pivot" for r in rows) / n, 4) if n else None,
-        "verdicts": {v: sum(r["verdict"] == v for r in rows) for v in ("keep", "pivot", "too_early")},
+        "verdicts": {v: sum(r["verdict"] == v for r in rows) for v in ("keep", "pivot", "next_product", "too_early")},
+        "truth_labels": {v: sum(r["truth"] == v for r in rows) for v in ("keep", "pivot", "next_product")},
         "confusion": {"%s_said_%s_true" % k: v for k, v in sorted(count.items())},
         "too_early_rate": round(sum(r["verdict"] == "too_early" for r in rows) / n, 4) if n else None,
         "false_pivot_rate": round(count[("pivot", "keep")] / n, 4) if n else None,

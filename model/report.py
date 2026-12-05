@@ -1256,7 +1256,8 @@ def run_model(
         block = report["after_launch"]
         report["summary"] += "\n\nAFTER LAUNCH: %s%s\n  %s" % (
             block["verdict"].upper().replace("_", " "),
-            " (switch to %s)" % block["switch_to"] if block["switch_to"] else "",
+            (" (launch %s next)" if block["verdict"] == "next_product" else " (switch to %s)") % block["switch_to"]
+            if block["switch_to"] else "",
             block["reason"],
         )
     return report
