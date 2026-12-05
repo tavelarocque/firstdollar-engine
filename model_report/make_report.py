@@ -3053,6 +3053,8 @@ VERDICTS = {
     "keep": ("Keep", "v-keep"),
     "pivot": ("Pivot", "v-pivot"),
     "too_early": ("Too early", "v-early"),
+    # The launched product sold about as predicted and keeps selling; the next hours go into launching switch_to.
+    "next_product": ("Next product", "v-next"),
 }
 AFTER_ALTS_SHOWN = 4
 
@@ -3162,7 +3164,7 @@ def render_launch_result(item):
     ) % (esc(name), esc(sub), "".join(groups), rate)
 
 
-def _option_row(row, kind, switch_to, remaining):
+def _option_row(row, kind, switch_to, remaining, verdict=None):
     name = row.get("product") or "n/a"
     p = row.get("p_first_sale_next_30")
     feasible = row.get("feasible") is not False
@@ -3170,10 +3172,10 @@ def _option_row(row, kind, switch_to, remaining):
     classes = ["opt-" + kind]
     tags = []
     if kind == "continue":
-        tags.append('<span class="tag">continue</span>')
+        tags.append('<span class="tag">%s</span>' % ("keeps selling" if verdict == "next_product" else "continue"))
     if switch_to and name == switch_to:
         classes.append("opt-switch")
-        tags.append('<span class="tag tag-switch">switch to</span>')
+        tags.append('<span class="tag tag-switch">%s</span>' % ("launch next" if verdict == "next_product" else "switch to"))
     if not feasible:
         classes.append("opt-out")
         hours = '<span class="muted">ruled out</span>'
@@ -3212,8 +3214,8 @@ def render_next30(block):
     hidden = len(alts) - len(shown)
     rows = []
     if isinstance(cont, dict):
-        rows.append(_option_row(cont, "continue", switch_to, remaining))
-    rows.extend(_option_row(a, "alt", switch_to, remaining) for a in shown)
+        rows.append(_option_row(cont, "continue", switch_to, remaining, block.get("verdict")))
+    rows.extend(_option_row(a, "alt", switch_to, remaining, block.get("verdict")) for a in shown)
     more = ('<tr class="more"><td colspan="4">+%d more alternative%s not shown</td></tr>' % (
         hidden, "" if hidden == 1 else "s")) if hidden > 0 else ""
     left = "%s build hours left this month" % _hours_text(remaining) if is_number(remaining) else ""
@@ -3258,9 +3260,17 @@ def render_after_launch(report):
     block = valid_after_launch(report)
     if block is None:
         return ""
-    word, cls = VERDICTS[block["verdict"]]
-    happened, decision = split_reason(block.get("reason"))
+    verdict = block["verdict"]
+    word, cls = VERDICTS[verdict]
     switch_to = block.get("switch_to")
+    if verdict == "next_product":
+        # Our own headline; the engine's reason, whole, underneath. The headline names the product, so the badge does not.
+        decision = "It worked. Next: %s" % switch_to if switch_to else "It worked."
+        happened = (block.get("reason") or "").strip()
+        badge_to = ""
+    else:
+        happened, decision = split_reason(block.get("reason"))
+        badge_to = '<span class="v-to">%s</span>' % esc(switch_to) if switch_to else ""
     launches = "".join(render_launch_result(item) for item in block["launched"] if isinstance(item, dict))
     assumptions = [a for a in block.get("assumptions") or [] if isinstance(a, str)]
     notes = ('<details class="al-notes"><summary>Assumptions</summary><ul>%s</ul></details>' % "".join(
@@ -3273,23 +3283,71 @@ def render_after_launch(report):
         '%s'
         '<div class="al-grid"><div class="al-left">%s</div><div class="al-right">%s</div></div>%s'
         '</section>'
-    ) % (cls, esc(word), '<span class="v-to">%s</span>' % esc(switch_to) if switch_to else "",
+    ) % (cls, esc(word), badge_to,
          esc(decision), '<p class="v-happened">%s</p>' % esc(happened) if happened else "",
-         render_pivot_brief(block.get("pivot_brief")),
+         # The next-idea card is for a pivot only.
+         render_pivot_brief(block.get("pivot_brief")) if verdict == "pivot" else "",
          launches, render_next30(block), notes)
 
 
 # ---------------------------------------------------------------- sharing chain (referral)
 
+def _band(raw, low, high):
+    p10, p90 = raw.get(low), raw.get(high)
+    return (float(p10), float(p90)) if is_number(p10) and is_number(p90) and p90 >= p10 else None
+
+
 def _hop_row(raw):
-    """One by_hop entry as (hop, recipients, buyers, p10, p90); None when a required number is missing."""
+    """One by_hop entry as (hop, recipients, buyers, people band, buyers band); None when a required number
+    is missing. The engine sends recipients_p10/p90 and buyers_p10/p90; a bare p10/p90 is read as the people band."""
     if not isinstance(raw, dict):
         return None
     if not all(is_number(raw.get(k)) for k in ("hop", "recipients", "buyers")):
         return None
-    p10, p90 = raw.get("p10"), raw.get("p90")
-    band = (float(p10), float(p90)) if is_number(p10) and is_number(p90) and p90 >= p10 else None
-    return int(raw["hop"]), float(raw["recipients"]), float(raw["buyers"]), band
+    people = _band(raw, "recipients_p10", "recipients_p90") or _band(raw, "p10", "p90")
+    return int(raw["hop"]), float(raw["recipients"]), float(raw["buyers"]), people, _band(raw, "buyers_p10", "buyers_p90")
+
+
+def _prob_1dp(value):
+    """A probability with one decimal (88.2%), so a small lift from sharing stays visible."""
+    if not is_number(value) or value >= 0.9995 or value < 0.0005:
+        return fmt_prob(value)
+    return "%.1f%%" % (100.0 * value)
+
+
+def observed_hops(block):
+    """The observed block's hops, by hop number: {hop: {sent, opened, bought, reshared}} with the numbers it has.
+    A hop needs sent and bought to be drawn."""
+    observed = block.get("observed")
+    if not isinstance(observed, dict) or not isinstance(observed.get("by_hop"), list):
+        return {}
+    out = {}
+    for raw in observed["by_hop"]:
+        if isinstance(raw, dict) and all(is_number(raw.get(k)) for k in ("hop", "sent", "bought")):
+            out[int(raw["hop"])] = {k: float(raw[k]) for k in ("sent", "opened", "bought", "reshared") if is_number(raw.get(k))}
+    return out
+
+
+def _share(value):
+    """A share as a whole percentage, or one decimal under 10%."""
+    pct = 100.0 * value
+    return ("%.1f%%" % pct) if pct < 10 else ("%d%%" % int(pct + 0.5))
+
+
+def observed_rates_sentence(block):
+    """The open and reshare rates the engine estimates after the observed hops, in words."""
+    observed = block.get("observed")
+    if not isinstance(observed, dict):
+        return ""
+    parts = []
+    for key, what in (("open_rate", "of recipients open it"), ("reshare_p", "of those who open pass it on")):
+        rate = observed.get(key)
+        if isinstance(rate, dict) and is_number(rate.get("mean")):
+            text = "%s %s" % (_share(rate["mean"]), what)
+            if is_number(rate.get("p10")) and is_number(rate.get("p90")):
+                text += " (%s to %s)" % (_share(rate["p10"]), _share(rate["p90"]))
+            parts.append(text)
+    return ("After the observed hops: %s." % "; ".join(parts)) if parts else ""
 
 
 def valid_referral(report):
@@ -3336,30 +3394,58 @@ def render_referral(report):
     block, hops = found
     drop = block.get("drops_off_at_hop")
     drop = int(drop) if is_number(drop) else None
-    top = max([r for _, r, _, _ in hops] + [band[1] for _, _, _, band in hops if band]) or 1.0
+    seen = observed_hops(block)
+    top = max([r for _, r, _, _, _ in hops] + [band[1] for _, _, _, band, _ in hops if band]
+              + [o["sent"] for o in seen.values()]) or 1.0
 
     def at(v):
         return 100.0 * max(0.0, min(v, top)) / top
+    def rng(band):
+        # A thin p10 to p90 line; left out when the band is a single value (hop 1's fixed recipients).
+        if not band or band[1] <= band[0]:
+            return ""
+        return '<span class="hop-range" style="left:%.2f%%;width:%.2f%%"></span>' % (
+            at(band[0]), max(at(band[1]) - at(band[0]), 0.3))
+
+    def count(v, fine=False):
+        # Simulated p10 and p90 are whole counts: print them without decimals.
+        return fmt_int(v) if float(v).is_integer() else fmt_sales(v, fine)
+
+    def band_text(band, fine=False):
+        if not band or band[1] <= band[0]:
+            return ""
+        return '<span class="hop-band">%s to %s</span>' % (count(band[0], fine), count(band[1], fine))
+
+    def band_tip(band, fine=False):
+        return " (p10 %s to p90 %s)" % (count(band[0], fine), count(band[1], fine)) if band and band[1] > band[0] else ""
     rows = []
-    for number, recipients, buyers, band in hops:
+    for number, recipients, buyers, band, buy_band in hops:
         state = ""
         if drop is not None:
             state = " hop-drop" if number == drop else (" hop-after" if number > drop else "")
-        rng = ('<span class="hop-range" style="left:%.2f%%;width:%.2f%%"></span>' % (
-            at(band[0]), max(at(band[1]) - at(band[0]), 0.3))) if band else ""
-        tip = "Hop %d: %s people reached%s, %s buyers" % (
-            number, fmt_sales(recipients), " (p10 %s to p90 %s)" % (fmt_sales(band[0]), fmt_sales(band[1])) if band else "",
-            fmt_sales(buyers, True))
+        tip = "Hop %d, model estimate: %s people reached%s, %s buyers%s" % (
+            number, fmt_sales(recipients), band_tip(band), fmt_sales(buyers, True), band_tip(buy_band, True))
         rows.append(
             '<div class="hop%s" data-tip="%s"><span class="hop-n">Hop %d%s</span>'
             '<span class="hop-bars"><span class="pair-track hop-track"><span class="pair-fill hop-reach" style="width:%.2f%%"></span>%s</span>'
-            '<span class="pair-track hop-track-b"><span class="pair-fill hop-buy" style="width:%.2f%%"></span></span></span>'
-            '<span class="hop-val num">%s%s</span><span class="hop-val num">%s</span></div>' % (
+            '<span class="pair-track hop-track-b"><span class="pair-fill hop-buy" style="width:%.2f%%"></span>%s</span></span>'
+            '<span class="hop-val num">%s%s</span><span class="hop-val num">%s%s</span></div>' % (
                 state, esc(tip), number, ' <span class="tag tag-drop">drops off</span>' if state == " hop-drop" else "",
-                at(recipients), rng, at(buyers),
-                fmt_sales(recipients), '<span class="hop-band">%s to %s</span>' % (
-                    fmt_sales(band[0]), fmt_sales(band[1])) if band else "",
-                fmt_sales(buyers, True)))
+                at(recipients), rng(band), at(buyers), rng(buy_band),
+                fmt_sales(recipients), band_text(band), fmt_sales(buyers, True), band_text(buy_band, True)))
+        obs = seen.get(number)
+        if obs:
+            extra = ", ".join("%s %s" % (fmt_int(obs[k]), word) for k, word in (("opened", "opened"), ("reshared", "reshared"))
+                              if k in obs)
+            tip = "Hop %d, what actually happened: %s sent, %s bought%s" % (
+                number, fmt_int(obs["sent"]), fmt_int(obs["bought"]), (", " + extra) if extra else "")
+            rows.append(
+                '<div class="hop hop-obs" data-tip="%s"><span class="hop-n">Observed%s</span>'
+                '<span class="hop-bars"><span class="pair-track hop-track"><span class="pair-fill hop-sent" style="width:%.2f%%"></span></span>'
+                '<span class="pair-track hop-track-b"><span class="pair-fill hop-bought" style="width:%.2f%%"></span></span></span>'
+                '<span class="hop-val num">%s<span class="hop-band">sent</span></span>'
+                '<span class="hop-val num">%s<span class="hop-band">bought</span></span></div>' % (
+                    esc(tip), '<span class="hop-band">%s</span>' % esc(extra) if extra else "", at(obs["sent"]), at(obs["bought"]), fmt_int(obs["sent"]), fmt_int(obs["bought"])))
     # The top ticket: the engine's first ticket, matched by name in per_ticket.
     tickets = report.get("tickets") or []
     top_name = tickets[0].get("name") if tickets and isinstance(tickets[0], dict) else None
@@ -3368,9 +3454,9 @@ def render_referral(report):
     tiles = []
     if entry is not None:
         if is_number(entry.get("p_first_sale_without")):
-            tiles.append(render_tile("P(first sale) without sharing", fmt_prob(entry["p_first_sale_without"])))
+            tiles.append(render_tile("P(first sale) without sharing", _prob_1dp(entry["p_first_sale_without"])))
         if is_number(entry.get("p_first_sale_with")):
-            tiles.append(render_tile("P(first sale) with sharing", fmt_prob(entry["p_first_sale_with"]), "tile-hero"))
+            tiles.append(render_tile("P(first sale) with sharing", _prob_1dp(entry["p_first_sale_with"]), "tile-hero"))
     if is_number(block.get("extra_buyers")):
         tiles.append(render_tile("Extra buyers from sharing", fmt_sales(block["extra_buyers"], True)))
     lines = []
@@ -3378,18 +3464,24 @@ def render_referral(report):
         lines.append('<p class="ref-r">%s</p>' % esc(r_sentence(block["r"], block.get("r_interval"))))
     if drop is not None:
         lines.append('<p class="hop-note">The chain drops off at hop %d.</p>' % drop)
+    rates = observed_rates_sentence(block)
+    if rates and seen:
+        lines.append('<p class="ref-obs">%s</p>' % esc(rates))
+    label = "Model estimate. Observed counts are from a fictional launch." if seen else "Model estimate."
     assumptions = [a for a in block.get("assumptions") or [] if isinstance(a, str)]
     notes = ('<details class="al-notes"><summary>Assumptions</summary><ul>%s</ul></details>' % "".join(
         "<li>%s</li>" % esc(a) for a in assumptions)) if assumptions else ""
     return (
         '<section class="block referral">'
         '<div class="strip"><span>Sharing chain</span><span>%s: who passes it on, hop by hop</span></div>'
+        '<p class="ref-label">%s</p>'
         '<div class="ref-top"><div class="tiles">%s</div><div class="ref-lines">%s</div></div>'
         '<div class="hops"><div class="hop hop-head"><span>Hop</span>'
-        '<span class="hop-legend"><span class="lg-key k-reach"></span>people reached, p10 to p90 as a line'
-        '<span class="lg-key k-buy"></span>buyers</span>'
+        '<span class="hop-legend"><span class="lg-key k-reach"></span>people reached'
+        '<span class="lg-key k-buy"></span>buyers%s<span class="lg-note">p10 to p90 as a line</span></span>'
         '<span class="hop-val">People</span><span class="hop-val">Buyers</span></div>%s</div>%s</section>'
-    ) % (esc(top_name or "the top product"), "".join(tiles), "".join(lines), "".join(rows), notes)
+    ) % (esc(top_name or "the top product"), esc(label), "".join(tiles), "".join(lines),
+         '<span class="lg-key k-obs"></span>observed' if seen else "", "".join(rows), notes)
 
 
 def render_footer(report, profile=None, screens=5):
@@ -3436,7 +3528,7 @@ html,html[data-theme="light"]{
   --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
   --pos:var(--c1); --neg:var(--c2);
   --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
-  --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62;
+  --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62; --next:#0a7d99;
   --mesh:rgba(255,255,255,.72);
   --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
   --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
@@ -3449,7 +3541,7 @@ html[data-theme="dark"]{
   --c1:#338ced; --c2:#e76624; --c3:#00a888; --c4:#d28e05;
   /* Fan: a clearly visible outer band, a darker inner band of the same hue, a light median. */
   --band-outer:#3a6aa3; --band-inner:#24538a; --fan-line:#cce3fd;
-  --warn:#fbb315; --crit:#eb6263; --good:#2fbf8f;
+  --warn:#fbb315; --crit:#eb6263; --good:#2fbf8f; --next:#3cb4d0;
   --mesh:rgba(25,25,25,.7);
   /* Dark ramp runs the other way: low values recede into the dark surface. */
   --seq-0:#0e3d7e; --seq-1:#1757ac; --seq-2:#2370cd; --seq-3:#338ced; --seq-4:#519ced;
@@ -3958,11 +4050,13 @@ html.present{font-size:max(24px,calc(clamp(16px,1.36vw,40px)*var(--scale)));scro
   padding:.45rem 1.3rem .55rem 1.1rem;border:2px solid var(--v);box-shadow:inset 6px 0 0 var(--v);background:var(--surface-2)}
 .verdict.v-keep{--v:var(--good)}
 .verdict.v-pivot{--v:var(--warn)}
+.verdict.v-next{--v:var(--next)}
 .v-word{font-size:2.6rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;line-height:1.05;padding-left:.35rem}
 .v-word::before{display:inline-block;margin-right:.35em;color:var(--v);font-weight:700}
 .v-keep .v-word::before{content:"\2713\FE0E"}
 .v-pivot .v-word::before{content:"\21AA\FE0E"}
 .v-early .v-word::before{content:"\25D4\FE0E"}
+.v-next .v-word::before{content:"\2295\FE0E"}
 .v-to{font-size:.95rem;font-weight:600;padding-left:.4rem;margin-top:.15rem;max-width:20em}
 .v-to::before{content:"to ";font-weight:400;color:var(--text-2)}
 .v-reason{flex:1 1 26rem;min-width:0}
@@ -4054,6 +4148,16 @@ table.opts{width:100%;border-collapse:collapse}
 .hop-after .hop-n,.hop-after .hop-val{color:var(--text-3)}
 .hop-after .hop-reach{background:var(--text-3)}
 .tag-drop{margin-left:.4rem;border-color:var(--warn)}
+.ref-label{display:inline-block;margin:0 0 .9rem;padding:.15rem .5rem;border:1px solid var(--axis);border-radius:3px;
+  font-size:.78rem;color:var(--text-2)}
+.ref-obs{margin:.3rem 0 0;font-size:.85rem;color:var(--text-2)}
+.lg-key.k-obs{margin-left:1rem;background:var(--c2)}
+.lg-note{margin-left:1rem;color:var(--text-2)}
+.hop-obs{border-bottom-style:dashed;padding:.15rem 0}
+.hop-obs .hop-n{font-size:.78rem;font-weight:400;color:var(--text-2);padding-left:1rem}
+.hop-sent{background:var(--c2)}
+.hop-bought{background:var(--text)}
+.hop-obs .hop-val{font-size:.95rem}
 
 .present .al-notes,.present .referral .al-notes{display:none}
 /* The facts repeat the brief: on stage the brief alone, on one or two lines at full width. */
@@ -4174,7 +4278,7 @@ table.opts{width:100%;border-collapse:collapse}
     --grid:#ededed; --axis:#c9c9c9; --rule:#e4e4e4; --rule-strong:#191919;
     --c1:#257de0; --c2:#f47230; --c3:#00b894; --c4:#f2a600;
     --band-outer:#cce3fd; --band-inner:#84b9f3; --fan-line:#257de0;
-    --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62; --mesh:rgba(255,255,255,.72);
+    --warn:#c98a00; --crit:#dc3c3d; --good:#0a8a62; --next:#0a7d99; --mesh:rgba(255,255,255,.72);
     --seq-0:#cce3fd; --seq-1:#b6d5f8; --seq-2:#9dc8f7; --seq-3:#84b9f3; --seq-4:#6aabf1;
     --seq-5:#519ced; --seq-6:#338ced; --seq-7:#2370cd; --seq-8:#1757ac; --seq-9:#0e3d7e;
   }
