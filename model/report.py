@@ -13,11 +13,14 @@ from .conversion import creator_sigma, creator_sigma_warm, fit_factor, revenue_a
 from .experience import fit_spread
 from .portfolio import PairResult, rank_pairs
 from .priors import DEFAULT_CONFIG, ModelConfig
-from .profile import Profile, is_all_segments
+from .after_launch import after_launch
+from .referral import referral_block
+from .profile import Profile, is_all_segments, unset_segment_warning
 from .signals import audience_signals, purchasing_power
 from .hours import hours_breakdown
 from .launch import launch_timeline, sanity_band, sanity_flag
 from .stability import outreach_sensitivity, rank_stability
+from .surface import decision_surface
 from .warm import warm_reason, warm_summary
 from .simulate import (
     ProductSimulation,
@@ -343,11 +346,15 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
                 post.own_sales,
             )
         own_reason = "Own history: %g sales from %s impressions%s (weight %.0f%% against the prior)." % (
-            past.count,
+            past.view_count,
             "{:,.0f}".format(past.viewers),
             rescaled,
             100 * post.weight_on_own_data,
         )
+
+    if past is not None and past.warm_count is not None:
+        own_reason += " %g sale%s from %g contacts asked directly update the outreach rate instead." % (
+            past.warm_count, "" if past.warm_count == 1 else "s", past.warm_asked)
 
     raw_steps = [
         ("price", "Price", post.price_factor, price_reason),
@@ -400,7 +407,7 @@ def build_drivers(sim: ProductSimulation, profile: Profile, config: ModelConfig)
 
 def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> Dict[str, Any]:
     """The headline numbers of one simulation run of a product."""
-    p10, median, p90 = np.percentile(sim.revenue, [10, 50, 90])
+    p10, p25, median, p75, p90 = np.percentile(sim.revenue, [10, 25, 50, 75, 90])
     mean_revenue = float(sim.revenue.mean())
     mean_hours = float(sim.hours.mean())
     target = profile.constraints.income_target
@@ -409,6 +416,8 @@ def _headline(sim: ProductSimulation, profile: Profile, config: ModelConfig) -> 
             "mean": _money(mean_revenue),
             "median": _money(median),
             "p10": _money(p10),
+            "p25": _money(p25),
+            "p75": _money(p75),
             "p90": _money(p90),
             "std": _money(sim.revenue.std()),
         },
@@ -568,7 +577,9 @@ def build_ticket(
         "fan_chart": {
             "day": sim.fan_chart["day"],
             "p10": [_money(v) for v in sim.fan_chart["p10"]],
+            "p25": [_money(v) for v in sim.fan_chart["p25"]],
             "p50": [_money(v) for v in sim.fan_chart["p50"]],
+            "p75": [_money(v) for v in sim.fan_chart["p75"]],
             "p90": [_money(v) for v in sim.fan_chart["p90"]],
         },
     }
@@ -584,6 +595,8 @@ def _pair_dict(pair: PairResult, budget: float) -> Dict[str, Any]:
             "mean": _money(pair.mean),
             "median": _money(pair.median),
             "p10": _money(pair.p10),
+            "p25": _money(pair.p25),
+            "p75": _money(pair.p75),
             "p90": _money(pair.p90),
             "std": _money(pair.std),
         },
@@ -770,14 +783,18 @@ def build_report(
     tier = tier_for_followers(profile.audience.followers)
     budget = profile.constraints.hours_per_week * config.weeks_per_month
     signals = audience_signals(profile, config)
-    prior_only = profile.past_sales is None
+    # Past sales only from contacts asked directly leave the conversion at its prior.
+    prior_only = profile.past_sales is None or profile.past_sales.viewers <= 0
     spread = fit_spread(
         [sim.product.fit_score for sim in sims],
         [sim.fit.raw for sim in sims],
         [sim.fit.shrunk for sim in sims],
         config,
     )
-    warnings = list(profile.warnings)
+    # A missing segment cannot matter for a product that cannot sell (a call when calls are off).
+    infeasible = {sim.product.name for sim in sims if not sim.feasible}
+    moot = {unset_segment_warning(i) for i, c in enumerate(profile.candidates) if c.name in infeasible}
+    warnings = [w for w in profile.warnings if w not in moot]
     model_warnings = [w for w in (spread["warning"], spread["experience_warning"]) if w]
     model_warnings.extend(
         flag
@@ -1219,11 +1236,28 @@ def run_model(
     pairs = rank_pairs(selection, config)
     stability = rank_stability(profile, selection, config, seed) if config.stability else None
     key = None
+    surface = None
     if sims:
         name = sims[0].product.name
         run = CONFIRMATION_RUN if name in fresh else SELECTION_RUN
         key = outreach_sensitivity(profile, fresh.get(name, sims[0]), config, seed, run=run)
+        surface = decision_surface(profile, fresh.get(name, sims[0]), config, seed, run=run)
     report = build_report(profile, sims, pairs, config, seed, fresh, stability, key)
+    report["surface"] = surface
     if include_calibration:
         report["calibration"] = calibration_summary(config)
+    # The referral chain, null unless warm_network.referral is enabled; reported only, never ranked.
+    shown = [fresh.get(sim.product.name, sim) for sim in sims]
+    launched = profile.launch_results[0].product if profile.launch_results else None
+    report["referral"] = referral_block(profile, shown, config, seed, reference=launched)
+    # Last key, so a run without launch results is the same document plus "after_launch": null.
+    report["after_launch"] = after_launch(profile, sims, config, seed)
+    if report["after_launch"] is not None:
+        block = report["after_launch"]
+        report["summary"] += "\n\nAFTER LAUNCH: %s%s\n  %s" % (
+            block["verdict"].upper().replace("_", " "),
+            (" (launch %s next)" if block["verdict"] == "next_product" else " (switch to %s)") % block["switch_to"]
+            if block["switch_to"] else "",
+            block["reason"],
+        )
     return report

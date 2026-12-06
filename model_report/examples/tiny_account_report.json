@@ -6,8 +6,9 @@
   "ranking_metric": "p_sale",
   "ranking_near_tie": 0.02,
   "budget_binds": true,
-  "ranking_tie_break": "ev within the near-tie band, then ev_per_hour",
-  "rank_basis": "selection_run",
+  "ranking_rule": "Within each budget group, chance of a first sale, highest first. When a product's chance is within the near-tie band (2 points) of the product directly above it, the one with the higher expected revenue goes above. Ranked on the figures each ticket shows: the fresh re-simulation for the top products, the selection run for the rest.",
+  "ranking_tie_break": "ev within the near-tie band of the product directly above, then ev_per_hour",
+  "rank_basis": "shown_figures",
   "creator": {
     "handle": "@demo_tiny",
     "name": "Demo persona (fictional)"
@@ -29,13 +30,13 @@
   },
   "hours_budget_30_days": 20.0,
   "reach_source": "profile",
-  "reach_note": "Reach uses the profile's average views per post.",
+  "reach_note": "Promo impressions use the profile's average views per post.",
   "conversion_basis": "prior_and_own_sales",
   "conversion_note": "Conversion blends the prior with this person's own sales history.",
   "signals": {
     "reach": {
       "source": "profile",
-      "note": "Reach uses the profile's average views per post.",
+      "note": "Promo impressions use the profile's average views per post.",
       "centre": 503.99999999999994,
       "sigma": 0.6154274089102079,
       "tier_prior_centre": 4286.996730120191,
@@ -52,14 +53,20 @@
   "warm_network": null,
   "creator_heterogeneity": {
     "applied": true,
-    "sigma_h": 1.575,
+    "sigma_h": 1.5705,
     "sigma_h_central": 1.6,
     "sigma_h_range": [
       1.2,
       2.0
     ],
-    "weight_on_own_data": 0.0156,
-    "note": "One mean-one lognormal multiplier per simulation draw, shared by all products: creators in the same tier differ widely. sigma_H 1.6 is an ASSUMPTION below the 1.84 fitted to Patreon earnings (Hecker 2023), narrowed by sigma_H x (1 - w) when the creator has own sales data."
+    "sigma_warm": 0.9816,
+    "sigma_warm_central": 1.0,
+    "sigma_warm_range": [
+      0.6,
+      1.6
+    ],
+    "weight_on_own_data": 0.0184,
+    "note": "One standard normal creator draw z per simulation draw, shared by all products: creators in the same tier differ widely. Sales from the posts get H = exp(sigma_H z - sigma_H^2 / 2); sigma_H 1.6 is an ASSUMPTION below the 1.84 fitted to Patreon earnings (Hecker 2023). Sales from direct outreach get the same z with sigma_warm 1.0 (DERIVED / ANALOGUE from JustGiving donations, Scharf and Smith 2014). Both have mean 1 and narrow by (1 - w) when the creator has own sales data."
   },
   "factors": null,
   "sources": {},
@@ -92,34 +99,44 @@
       "price_source": "stan_type_average",
       "resimulated": true,
       "revenue": {
-        "mean": 15.23,
+        "mean": 17.64,
         "median": 0.0,
         "p10": 0.0,
+        "p25": 0.0,
+        "p75": 0.0,
         "p90": 51.0,
-        "std": 79.69
+        "std": 93.6
       },
-      "expected_sales": 0.299,
-      "p_at_least_one_sale": 0.1483,
-      "p_hit_income_target": 0.0156,
+      "expected_sales": 0.346,
+      "p_at_least_one_sale": 0.1654,
+      "p_hit_income_target": 0.0163,
       "creator_hours": 12.0,
-      "revenue_per_creator_hour": 1.27,
-      "sharpe_like": 0.1912,
-      "ranking_metric_value": 0.148303,
+      "revenue_per_creator_hour": 1.47,
+      "sharpe_like": 0.1884,
+      "ranking_metric_value": 0.165385,
       "selection_run": {
         "revenue": {
-          "mean": 14.39,
+          "mean": 16.77,
           "median": 0.0,
           "p10": 0.0,
+          "p25": 0.0,
+          "p75": 0.0,
           "p90": 51.0,
-          "std": 61.61
+          "std": 72.82
         },
-        "expected_sales": 0.282,
-        "p_at_least_one_sale": 0.1495,
-        "p_hit_income_target": 0.014,
+        "expected_sales": 0.329,
+        "p_at_least_one_sale": 0.1669,
+        "p_hit_income_target": 0.0157,
         "creator_hours": 12.0,
-        "revenue_per_creator_hour": 1.2,
-        "sharpe_like": 0.2336,
-        "ranking_metric_value": 0.149524
+        "revenue_per_creator_hour": 1.4,
+        "sharpe_like": 0.2303,
+        "ranking_metric_value": 0.16686
+      },
+      "channels": {
+        "promo_impressions": 504.0,
+        "social_expected_sales": 0.346,
+        "warm_expected_sales": 0.0,
+        "warm_share": 0.0
       },
       "outreach_expected_sales": 0.0,
       "outreach_scale": 1.0,
@@ -136,7 +153,34 @@
         ],
         "creation_hours": 12.0,
         "hours_per_sale": 0.0,
-        "ai_assisted": false
+        "ai_assisted": false,
+        "basis": "sourced"
+      },
+      "launch": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "expected_sales": [
+          0.1384,
+          0.0519,
+          0.0346,
+          0.0346,
+          0.0311,
+          0.0277,
+          0.0277
+        ],
+        "cart_close_day": null
+      },
+      "sanity": {
+        "purchases_per_1000": 0.6788,
+        "cold_traffic": 0.01,
+        "warm_email": 186.0
       },
       "capacity": null,
       "p_capacity_binds": 0.0,
@@ -145,7 +189,7 @@
         "effective_centre": 554.4,
         "sigma": 0.6154,
         "source": "profile",
-        "source_note": "Reach uses the profile's average views per post.",
+        "source_note": "Promo impressions use the profile's average views per post.",
         "p10": 192.3,
         "p50": 417.7,
         "p90": 913.3
@@ -153,9 +197,9 @@
       "conversion": {
         "tier": "under_1k",
         "revenue_anchor": 89.0,
-        "typical_reach": 4287.0,
-        "conversion_adjustment": 0.641,
-        "base_conversion": 0.000198619,
+        "typical_reach": 4328.2,
+        "conversion_adjustment": 0.765,
+        "base_conversion": 0.000234787,
         "price_factor": 1.1779,
         "price_factor_unclipped": 1.1779,
         "fit_factor": 1.2456,
@@ -166,94 +210,95 @@
         "warm_network_factor": 1.0,
         "stacked_multiplier": 1.9484,
         "clip_factor": 1.0,
-        "prior_mean": 0.000455819,
+        "prior_mean": 0.000538822,
         "prior_pseudo_sales": 5.0,
-        "prior_pseudo_viewers": 10969.3,
-        "posterior_mean": 0.000577919,
-        "weight_on_own_data": 0.0352,
+        "prior_pseudo_viewers": 9279.5,
+        "posterior_mean": 0.000678807,
+        "weight_on_own_data": 0.0413,
         "alpha": 6.57051,
-        "beta": 11362.7
+        "beta": 9672.92
       },
       "drivers": {
-        "unit": "purchases per viewer of the promotion posts",
-        "base_rate": 0.00019861867539059825,
-        "base_reason": "Stan average of $89 per month at 312 followers, divided by the $67 average sale and a typical reach of 4,287 viewers (typical views per post 1,191 from the YouNiverse slope 0.71, x 6 posts x 0.6 overlap), times the calibration adjustment 0.64.",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
+        "base_rate": 0.0002347865685613431,
+        "base_reason": "Stan average of $89 per month at 316 followers, divided by the $67 average sale and a typical 4,328 promo impressions (typical views per post 1,202 from the YouNiverse slope 0.71, x 6 posts x 0.6 promo reach factor), times the calibration adjustment 0.77. Below 316 followers the rate per impression is held at its value there (this account has 312).",
         "steps": [
           {
             "key": "price",
             "label": "Price",
             "value": 1.1778846874200066,
-            "rate_after": 0.0002339498963782306,
+            "rate_after": 0.00027655150392029356,
             "reason": "Priced at $51, below the $67 anchor: cheaper products convert more often (elasticity 0.6)."
           },
           {
             "key": "fit",
             "label": "Fit",
             "value": 1.3199999999999998,
-            "rate_after": 0.00030881386321926436,
+            "rate_after": 0.00036504798517478747,
             "reason": "Interview fit score 0.82, give or take 0.10 (0.5 is neutral): a strong match between this person and this product."
           },
           {
             "key": "experience",
             "label": "Experience",
             "value": 1.0,
-            "rate_after": 0.00030881386321926436,
+            "rate_after": 0.00036504798517478747,
             "reason": "No experience entries in the profile: no adjustment."
           },
           {
             "key": "fit_shrinkage",
             "label": "Fit shrinkage",
             "value": 0.943633667855261,
-            "rate_after": 0.00029140715843414735,
+            "rate_after": 0.00034447156919365765,
             "reason": "Fit 0.82 shrunk to 0.75, toward the mean of all 5 candidates (0.64), keeping 60% of the gap: a score is a noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
           },
           {
             "key": "format",
             "label": "Format demand",
             "value": 1.422,
-            "rate_after": 0.0004143809792933575,
+            "rate_after": 0.0004898385713933811,
             "reason": "Format demand: downloads sold 2,200,000 units on Stan in 2025, above the average of the formats with data."
           },
           {
             "key": "segment",
             "label": "Target segment",
             "value": 1.1,
-            "rate_after": 0.0004558190772226933,
+            "rate_after": 0.0005388224285327193,
             "reason": "Targets Night-shift nurses: 55% of the audience x relevance 2."
           },
           {
             "key": "purchasing_power",
             "label": "Purchasing power",
             "value": 1.0,
-            "rate_after": 0.0004558190772226933,
+            "rate_after": 0.0005388224285327193,
             "reason": "No country mix in the profile: no adjustment."
           },
           {
             "key": "warm_network",
             "label": "Warm network",
             "value": 1.0,
-            "rate_after": 0.0004558190772226933,
+            "rate_after": 0.0005388224285327193,
             "reason": "No warm network in the profile: no adjustment."
           },
           {
             "key": "clip",
             "label": "Multiplier clip",
             "value": 1.0,
-            "rate_after": 0.0004558190772226933,
+            "rate_after": 0.0005388224285327193,
             "reason": "Stacked fit x format x segment x purchasing power x warm network multiplier 1.95 is inside the 0.33 to 3 band: no adjustment."
           },
           {
             "key": "own_data",
             "label": "Own sales data",
-            "value": 1.2678690705305284,
-            "rate_after": 0.0005779189097684193,
-            "reason": "Own history: 2 sales from 400 viewers at $15, worth 1.57 sales at this price (weight 4% against the prior)."
+            "value": 1.2597979903042902,
+            "rate_after": 0.0006788074125963967,
+            "reason": "Own history: 2 sales from 400 impressions at $15, worth 1.57 sales at this price (weight 4% against the prior)."
           }
         ],
-        "final_rate": 0.0005779189097684192,
+        "final_rate": 0.0006788074125963967,
         "clipped": false
       },
-      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 15%).",
+      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 17%).",
+      "key_risk_source": "model",
       "notes": [],
       "fan_chart": {
         "day": [
@@ -362,8 +407,8 @@
           0.0,
           0.0,
           0.0,
-          0.0,
-          0.0,
+          51.0,
+          51.0,
           51.0,
           51.0,
           51.0,
@@ -417,34 +462,44 @@
       "price_source": "stan_type_average",
       "resimulated": true,
       "revenue": {
-        "mean": 5.11,
+        "mean": 5.86,
         "median": 0.0,
         "p10": 0.0,
+        "p25": 0.0,
+        "p75": 0.0,
         "p90": 0.0,
-        "std": 39.27
+        "std": 42.34
       },
-      "expected_sales": 0.075,
-      "p_at_least_one_sale": 0.0503,
-      "p_hit_income_target": 0.0038,
+      "expected_sales": 0.086,
+      "p_at_least_one_sale": 0.0577,
+      "p_hit_income_target": 0.0046,
       "creator_hours": 8.0,
-      "revenue_per_creator_hour": 0.64,
-      "sharpe_like": 0.1301,
-      "ranking_metric_value": 0.0503004,
+      "revenue_per_creator_hour": 0.73,
+      "sharpe_like": 0.1384,
+      "ranking_metric_value": 0.0576576,
       "selection_run": {
         "revenue": {
-          "mean": 4.68,
+          "mean": 5.43,
           "median": 0.0,
           "p10": 0.0,
+          "p25": 0.0,
+          "p75": 0.0,
           "p90": 0.0,
-          "std": 27.98
+          "std": 33.63
         },
-        "expected_sales": 0.069,
-        "p_at_least_one_sale": 0.05,
-        "p_hit_income_target": 0.0036,
+        "expected_sales": 0.08,
+        "p_at_least_one_sale": 0.0573,
+        "p_hit_income_target": 0.0041,
         "creator_hours": 8.0,
-        "revenue_per_creator_hour": 0.58,
-        "sharpe_like": 0.1672,
-        "ranking_metric_value": 0.0499928
+        "revenue_per_creator_hour": 0.68,
+        "sharpe_like": 0.1616,
+        "ranking_metric_value": 0.0572924
+      },
+      "channels": {
+        "promo_impressions": 504.0,
+        "social_expected_sales": 0.086,
+        "warm_expected_sales": 0.0,
+        "warm_share": 0.0
       },
       "outreach_expected_sales": 0.0,
       "outreach_scale": 1.0,
@@ -461,7 +516,34 @@
         ],
         "creation_hours": 8.0,
         "hours_per_sale": 0.0,
-        "ai_assisted": false
+        "ai_assisted": false,
+        "basis": "sourced"
+      },
+      "launch": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "expected_sales": [
+          0.0344,
+          0.0129,
+          0.0086,
+          0.0086,
+          0.0077,
+          0.0069,
+          0.0069
+        ],
+        "cart_close_day": null
+      },
+      "sanity": {
+        "purchases_per_1000": 0.1606,
+        "cold_traffic": 0.01,
+        "warm_email": 186.0
       },
       "capacity": null,
       "p_capacity_binds": 0.0,
@@ -470,7 +552,7 @@
         "effective_centre": 252.0,
         "sigma": 0.6154,
         "source": "profile",
-        "source_note": "Reach uses the profile's average views per post.",
+        "source_note": "Promo impressions use the profile's average views per post.",
         "p10": 189.7,
         "p50": 414.6,
         "p90": 925.0
@@ -478,9 +560,9 @@
       "conversion": {
         "tier": "under_1k",
         "revenue_anchor": 89.0,
-        "typical_reach": 4287.0,
-        "conversion_adjustment": 0.641,
-        "base_conversion": 0.000198619,
+        "typical_reach": 4328.2,
+        "conversion_adjustment": 0.765,
+        "base_conversion": 0.000234787,
         "price_factor": 0.9912,
         "price_factor_unclipped": 0.9912,
         "fit_factor": 1.1026,
@@ -491,94 +573,95 @@
         "warm_network_factor": 1.0,
         "stacked_multiplier": 0.5513,
         "clip_factor": 1.0,
-        "prior_mean": 0.000108534,
+        "prior_mean": 0.000128298,
         "prior_pseudo_sales": 5.0,
-        "prior_pseudo_viewers": 46068.6,
-        "posterior_mean": 0.000136039,
-        "weight_on_own_data": 0.0086,
+        "prior_pseudo_viewers": 38971.9,
+        "posterior_mean": 0.000160559,
+        "weight_on_own_data": 0.0102,
         "alpha": 6.32153,
-        "beta": 46462.3
+        "beta": 39365.6
       },
       "drivers": {
-        "unit": "purchases per viewer of the promotion posts",
-        "base_rate": 0.00019861867539059825,
-        "base_reason": "Stan average of $89 per month at 312 followers, divided by the $67 average sale and a typical reach of 4,287 viewers (typical views per post 1,191 from the YouNiverse slope 0.71, x 6 posts x 0.6 overlap), times the calibration adjustment 0.64.",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
+        "base_rate": 0.0002347865685613431,
+        "base_reason": "Stan average of $89 per month at 316 followers, divided by the $67 average sale and a typical 4,328 promo impressions (typical views per post 1,202 from the YouNiverse slope 0.71, x 6 posts x 0.6 promo reach factor), times the calibration adjustment 0.77. Below 316 followers the rate per impression is held at its value there (this account has 312).",
         "steps": [
           {
             "key": "price",
             "label": "Price",
             "value": 0.9911503393448735,
-            "rate_after": 0.00019686096751362074,
+            "rate_after": 0.0002327087871031936,
             "reason": "Priced at $68, above the $67 anchor: dearer products convert less often (elasticity 0.6)."
           },
           {
             "key": "fit",
             "label": "Fit",
             "value": 1.08,
-            "rate_after": 0.0002126098449147104,
+            "rate_after": 0.00025132549007144913,
             "reason": "Interview fit score 0.58, give or take 0.10 (0.5 is neutral): a strong match between this person and this product."
           },
           {
             "key": "experience",
             "label": "Experience",
             "value": 1.0,
-            "rate_after": 0.0002126098449147104,
+            "rate_after": 0.00025132549007144913,
             "reason": "No experience entries in the profile: no adjustment."
           },
           {
             "key": "fit_shrinkage",
             "label": "Fit shrinkage",
             "value": 1.020967186353357,
-            "rate_after": 0.00021706767515359545,
+            "rate_after": 0.000256595078457126,
             "reason": "Fit 0.58 shrunk to 0.60, toward the mean of all 5 candidates (0.64), keeping 60% of the gap: a score is a noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
           },
           {
             "key": "format",
             "label": "Format demand",
             "value": 1.0,
-            "rate_after": 0.00021706767515359545,
+            "rate_after": 0.000256595078457126,
             "reason": "No adjustment for the webinar format (Stan publishes no unit count for it)."
           },
           {
             "key": "segment",
             "label": "Target segment",
             "value": 0.5,
-            "rate_after": 0.00010853383757679773,
+            "rate_after": 0.000128297539228563,
             "reason": "Targets Nursing students: 25% of the audience x relevance 2."
           },
           {
             "key": "purchasing_power",
             "label": "Purchasing power",
             "value": 1.0,
-            "rate_after": 0.00010853383757679773,
+            "rate_after": 0.000128297539228563,
             "reason": "No country mix in the profile: no adjustment."
           },
           {
             "key": "warm_network",
             "label": "Warm network",
             "value": 1.0,
-            "rate_after": 0.00010853383757679773,
+            "rate_after": 0.000128297539228563,
             "reason": "No warm network in the profile: no adjustment."
           },
           {
             "key": "clip",
             "label": "Multiplier clip",
             "value": 1.0,
-            "rate_after": 0.00010853383757679773,
+            "rate_after": 0.000128297539228563,
             "reason": "Stacked fit x format x segment x purchasing power x warm network multiplier 0.55 is inside the 0.33 to 3 band: no adjustment."
           },
           {
             "key": "own_data",
             "label": "Own sales data",
-            "value": 1.2534236468782172,
-            "rate_after": 0.0001360388785051979,
-            "reason": "Own history: 2 sales from 400 viewers at $15, worth 1.32 sales at this price (weight 1% against the prior)."
+            "value": 1.2514619975804224,
+            "rate_after": 0.00016055949472763004,
+            "reason": "Own history: 2 sales from 400 impressions at $15, worth 1.32 sales at this price (weight 1% against the prior)."
           }
         ],
-        "final_rate": 0.0001360388785051979,
+        "final_rate": 0.00016055949472763004,
         "clipped": false
       },
-      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 5%).",
+      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 6%).",
+      "key_risk_source": "model",
       "notes": [],
       "fan_chart": {
         "day": [
@@ -742,20 +825,28 @@
       "price_source": "stan_type_average",
       "resimulated": false,
       "revenue": {
-        "mean": 7.96,
+        "mean": 9.05,
         "median": 0.0,
         "p10": 0.0,
+        "p25": 0.0,
+        "p75": 0.0,
         "p90": 0.0,
-        "std": 62.99
+        "std": 62.46
       },
-      "expected_sales": 0.042,
-      "p_at_least_one_sale": 0.0294,
-      "p_hit_income_target": 0.0042,
+      "expected_sales": 0.047,
+      "p_at_least_one_sale": 0.0339,
+      "p_hit_income_target": 0.0059,
       "creator_hours": 0.1,
       "revenue_per_creator_hour": 127.33,
-      "sharpe_like": 0.1783,
-      "ranking_metric_value": 0.0294058,
+      "sharpe_like": 0.1921,
+      "ranking_metric_value": 0.0339043,
       "selection_run": null,
+      "channels": {
+        "promo_impressions": 504.0,
+        "social_expected_sales": 0.047,
+        "warm_expected_sales": 0.0,
+        "warm_share": 0.0
+      },
       "outreach_expected_sales": 0.0,
       "outreach_scale": 1.0,
       "within_time_budget": true,
@@ -764,16 +855,43 @@
         "parts": [],
         "creation_hours": 0,
         "hours_per_sale": 1.5,
-        "ai_assisted": false
+        "ai_assisted": false,
+        "basis": "sourced"
+      },
+      "launch": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "expected_sales": [
+          0.0188,
+          0.0071,
+          0.0047,
+          0.0047,
+          0.0042,
+          0.0038,
+          0.0038
+        ],
+        "cart_close_day": null
+      },
+      "sanity": {
+        "purchases_per_1000": 0.0852,
+        "cold_traffic": 0.01,
+        "warm_email": 186.0
       },
       "capacity": 13,
-      "p_capacity_binds": 0.0001,
+      "p_capacity_binds": 0.0002,
       "reach": {
         "centre": 504.0,
         "effective_centre": 252.0,
         "sigma": 0.6154,
         "source": "profile",
-        "source_note": "Reach uses the profile's average views per post.",
+        "source_note": "Promo impressions use the profile's average views per post.",
         "p10": 188.6,
         "p50": 414.9,
         "p90": 921.8
@@ -781,9 +899,9 @@
       "conversion": {
         "tier": "under_1k",
         "revenue_anchor": 89.0,
-        "typical_reach": 4287.0,
-        "conversion_adjustment": 0.641,
-        "base_conversion": 0.000198619,
+        "typical_reach": 4328.2,
+        "conversion_adjustment": 0.765,
+        "base_conversion": 0.000234787,
         "price_factor": 0.5334,
         "price_factor_unclipped": 0.5334,
         "fit_factor": 1.1979,
@@ -794,94 +912,95 @@
         "warm_network_factor": 1.0,
         "stacked_multiplier": 0.599,
         "clip_factor": 1.0,
-        "prior_mean": 6.3453e-05,
+        "prior_mean": 7.50076e-05,
         "prior_pseudo_sales": 5.0,
-        "prior_pseudo_viewers": 78798.5,
-        "posterior_mean": 7.21119e-05,
-        "weight_on_own_data": 0.0051,
+        "prior_pseudo_viewers": 66659.9,
+        "posterior_mean": 8.5165e-05,
+        "weight_on_own_data": 0.006,
         "alpha": 5.71115,
-        "beta": 79192.8
+        "beta": 67054.2
       },
       "drivers": {
-        "unit": "purchases per viewer of the promotion posts",
-        "base_rate": 0.00019861867539059825,
-        "base_reason": "Stan average of $89 per month at 312 followers, divided by the $67 average sale and a typical reach of 4,287 viewers (typical views per post 1,191 from the YouNiverse slope 0.71, x 6 posts x 0.6 overlap), times the calibration adjustment 0.64.",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
+        "base_rate": 0.0002347865685613431,
+        "base_reason": "Stan average of $89 per month at 316 followers, divided by the $67 average sale and a typical 4,328 promo impressions (typical views per post 1,202 from the YouNiverse slope 0.71, x 6 posts x 0.6 promo reach factor), times the calibration adjustment 0.77. Below 316 followers the rate per impression is held at its value there (this account has 312).",
         "steps": [
           {
             "key": "price",
             "label": "Price",
             "value": 0.5333654272210566,
-            "rate_after": 0.0001059363346537868,
+            "rate_after": 0.00012522703844648666,
             "reason": "Priced at $191, above the $67 anchor: dearer products convert less often (elasticity 0.6)."
           },
           {
             "key": "fit",
             "label": "Fit",
             "value": 1.24,
-            "rate_after": 0.00013136105497069564,
+            "rate_after": 0.00015528152767364345,
             "reason": "Interview fit score 0.74, give or take 0.10 (0.5 is neutral): a strong match between this person and this product."
           },
           {
             "key": "experience",
             "label": "Experience",
             "value": 1.0,
-            "rate_after": 0.00013136105497069564,
+            "rate_after": 0.00015528152767364345,
             "reason": "No experience entries in the profile: no adjustment."
           },
           {
             "key": "fit_shrinkage",
             "label": "Fit shrinkage",
             "value": 0.9660853345159984,
-            "rate_after": 0.00012690598873373897,
+            "rate_after": 0.0001500152066067471,
             "reason": "Fit 0.74 shrunk to 0.70, toward the mean of all 5 candidates (0.64), keeping 60% of the gap: a score is a noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
           },
           {
             "key": "format",
             "label": "Format demand",
             "value": 1.0,
-            "rate_after": 0.00012690598873373897,
+            "rate_after": 0.0001500152066067471,
             "reason": "No adjustment for the meeting format (Stan publishes no unit count for it)."
           },
           {
             "key": "segment",
             "label": "Target segment",
             "value": 0.5,
-            "rate_after": 6.345299436686949e-05,
+            "rate_after": 7.500760330337355e-05,
             "reason": "Targets Nursing students: 25% of the audience x relevance 2."
           },
           {
             "key": "purchasing_power",
             "label": "Purchasing power",
             "value": 1.0,
-            "rate_after": 6.345299436686949e-05,
+            "rate_after": 7.500760330337355e-05,
             "reason": "No country mix in the profile: no adjustment."
           },
           {
             "key": "warm_network",
             "label": "Warm network",
             "value": 1.0,
-            "rate_after": 6.345299436686949e-05,
+            "rate_after": 7.500760330337355e-05,
             "reason": "No warm network in the profile: no adjustment."
           },
           {
             "key": "clip",
             "label": "Multiplier clip",
             "value": 1.0,
-            "rate_after": 6.345299436686949e-05,
+            "rate_after": 7.500760330337355e-05,
             "reason": "Stacked fit x format x segment x purchasing power x warm network multiplier 0.60 is inside the 0.33 to 3 band: no adjustment."
           },
           {
             "key": "own_data",
             "label": "Own sales data",
-            "value": 1.136461828114083,
-            "rate_after": 7.21119059774851e-05,
-            "reason": "Own history: 2 sales from 400 viewers at $15, worth 0.71 sales at this price (weight 1% against the prior)."
+            "value": 1.135417584451624,
+            "rate_after": 8.516495175822205e-05,
+            "reason": "Own history: 2 sales from 400 impressions at $15, worth 0.71 sales at this price (weight 1% against the prior)."
           }
         ],
-        "final_rate": 7.211190597748509e-05,
+        "final_rate": 8.516495175822207e-05,
         "clipped": false
       },
       "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 3%).",
+      "key_risk_source": "model",
       "notes": [],
       "fan_chart": {
         "day": [
@@ -1045,20 +1164,28 @@
       "price_source": "stan_type_average",
       "resimulated": false,
       "revenue": {
-        "mean": 7.36,
+        "mean": 8.59,
         "median": 0.0,
         "p10": 0.0,
+        "p25": 0.0,
+        "p75": 0.0,
         "p90": 33.0,
-        "std": 36.98
+        "std": 41.18
       },
-      "expected_sales": 0.223,
-      "p_at_least_one_sale": 0.1262,
+      "expected_sales": 0.26,
+      "p_at_least_one_sale": 0.1417,
       "p_hit_income_target": 0.0036,
       "creator_hours": 24.0,
-      "revenue_per_creator_hour": 0.31,
-      "sharpe_like": 0.1991,
-      "ranking_metric_value": 0.126217,
+      "revenue_per_creator_hour": 0.36,
+      "sharpe_like": 0.2085,
+      "ranking_metric_value": 0.141682,
       "selection_run": null,
+      "channels": {
+        "promo_impressions": 504.0,
+        "social_expected_sales": 0.26,
+        "warm_expected_sales": 0.0,
+        "warm_share": 0.0
+      },
       "outreach_expected_sales": 0.0,
       "outreach_scale": 1.0,
       "within_time_budget": false,
@@ -1080,7 +1207,34 @@
         ],
         "creation_hours": 24.0,
         "hours_per_sale": 0.0,
-        "ai_assisted": false
+        "ai_assisted": false,
+        "basis": "sourced"
+      },
+      "launch": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "expected_sales": [
+          0.104,
+          0.039,
+          0.026,
+          0.026,
+          0.0234,
+          0.0208,
+          0.0208
+        ],
+        "cart_close_day": null
+      },
+      "sanity": {
+        "purchases_per_1000": 0.5268,
+        "cold_traffic": 0.01,
+        "warm_email": 186.0
       },
       "capacity": null,
       "p_capacity_binds": 0.0,
@@ -1089,7 +1243,7 @@
         "effective_centre": 554.4,
         "sigma": 0.6154,
         "source": "profile",
-        "source_note": "Reach uses the profile's average views per post.",
+        "source_note": "Promo impressions use the profile's average views per post.",
         "p10": 187.2,
         "p50": 415.2,
         "p90": 911.4
@@ -1097,9 +1251,9 @@
       "conversion": {
         "tier": "under_1k",
         "revenue_anchor": 89.0,
-        "typical_reach": 4287.0,
-        "conversion_adjustment": 0.641,
-        "base_conversion": 0.000198619,
+        "typical_reach": 4328.2,
+        "conversion_adjustment": 0.765,
+        "base_conversion": 0.000234787,
         "price_factor": 1.5,
         "price_factor_unclipped": 1.5295,
         "fit_factor": 1.0014,
@@ -1110,94 +1264,95 @@
         "warm_network_factor": 1.0,
         "stacked_multiplier": 1.1015,
         "clip_factor": 1.0,
-        "prior_mean": 0.000328175,
+        "prior_mean": 0.000387935,
         "prior_pseudo_sales": 5.0,
-        "prior_pseudo_viewers": 15235.8,
-        "posterior_mean": 0.000447692,
-        "weight_on_own_data": 0.0256,
+        "prior_pseudo_viewers": 12888.8,
+        "posterior_mean": 0.000526761,
+        "weight_on_own_data": 0.0301,
         "alpha": 7.0,
-        "beta": 15628.8
+        "beta": 13281.8
       },
       "drivers": {
-        "unit": "purchases per viewer of the promotion posts",
-        "base_rate": 0.00019861867539059825,
-        "base_reason": "Stan average of $89 per month at 312 followers, divided by the $67 average sale and a typical reach of 4,287 viewers (typical views per post 1,191 from the YouNiverse slope 0.71, x 6 posts x 0.6 overlap), times the calibration adjustment 0.64.",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
+        "base_rate": 0.0002347865685613431,
+        "base_reason": "Stan average of $89 per month at 316 followers, divided by the $67 average sale and a typical 4,328 promo impressions (typical views per post 1,202 from the YouNiverse slope 0.71, x 6 posts x 0.6 promo reach factor), times the calibration adjustment 0.77. Below 316 followers the rate per impression is held at its value there (this account has 312).",
         "steps": [
           {
             "key": "price",
             "label": "Price",
             "value": 1.5,
-            "rate_after": 0.00029792801308589737,
+            "rate_after": 0.00035217985284201466,
             "reason": "Priced at $33: the price effect is capped at x1.5 (it would be x1.53). Stan's averages do not go this low, so a cheaper price is not assumed to convert better."
           },
           {
             "key": "fit",
             "label": "Fit",
             "value": 0.9099999999999999,
-            "rate_after": 0.0002711144919081666,
+            "rate_after": 0.0003204836660862333,
             "reason": "Interview fit score 0.41, give or take 0.10 (0.5 is neutral): a weak match between this person and this product."
           },
           {
             "key": "experience",
             "label": "Experience",
             "value": 1.0,
-            "rate_after": 0.0002711144919081666,
+            "rate_after": 0.0003204836660862333,
             "reason": "No experience entries in the profile: no adjustment."
           },
           {
             "key": "fit_shrinkage",
             "label": "Fit shrinkage",
             "value": 1.1004252520629392,
-            "rate_after": 0.0002983412330959599,
+            "rate_after": 0.0003526683190349981,
             "reason": "Fit 0.41 shrunk to 0.50, toward the mean of all 5 candidates (0.64), keeping 60% of the gap: a score is a noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
           },
           {
             "key": "format",
             "label": "Format demand",
             "value": 1.0,
-            "rate_after": 0.0002983412330959599,
+            "rate_after": 0.0003526683190349981,
             "reason": "No adjustment for the community format (Stan publishes no unit count for it)."
           },
           {
             "key": "segment",
             "label": "Target segment",
             "value": 1.1,
-            "rate_after": 0.0003281753564055559,
+            "rate_after": 0.000387935150938498,
             "reason": "Targets Night-shift nurses: 55% of the audience x relevance 2."
           },
           {
             "key": "purchasing_power",
             "label": "Purchasing power",
             "value": 1.0,
-            "rate_after": 0.0003281753564055559,
+            "rate_after": 0.000387935150938498,
             "reason": "No country mix in the profile: no adjustment."
           },
           {
             "key": "warm_network",
             "label": "Warm network",
             "value": 1.0,
-            "rate_after": 0.0003281753564055559,
+            "rate_after": 0.000387935150938498,
             "reason": "No warm network in the profile: no adjustment."
           },
           {
             "key": "clip",
             "label": "Multiplier clip",
             "value": 1.0,
-            "rate_after": 0.0003281753564055559,
+            "rate_after": 0.000387935150938498,
             "reason": "Stacked fit x format x segment x purchasing power x warm network multiplier 1.10 is inside the 0.33 to 3 band: no adjustment."
           },
           {
             "key": "own_data",
             "label": "Own sales data",
-            "value": 1.3641846571158414,
-            "rate_after": 0.0004476917860519823,
-            "reason": "Own history: 2 sales from 400 viewers at $15, worth 2.00 sales at this price (weight 3% against the prior)."
+            "value": 1.3578590980670515,
+            "rate_after": 0.0005267612741618544,
+            "reason": "Own history: 2 sales from 400 impressions at $15, worth 2.00 sales at this price (weight 3% against the prior)."
           }
         ],
-        "final_rate": 0.0004476917860519823,
+        "final_rate": 0.0005267612741618544,
         "clipped": false
       },
-      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 13%).",
+      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 14%).",
+      "key_risk_source": "model",
       "notes": [
         "Over budget: needs about 24 creator-hours; the 30-day budget is 20."
       ],
@@ -1311,9 +1466,9 @@
           0.0,
           0.0,
           0.0,
-          0.0,
-          0.0,
-          0.0,
+          3.3,
+          33.0,
+          33.0,
           33.0,
           33.0,
           33.0,
@@ -1363,20 +1518,28 @@
       "price_source": "stan_type_average",
       "resimulated": false,
       "revenue": {
-        "mean": 10.05,
+        "mean": 11.57,
         "median": 0.0,
         "p10": 0.0,
+        "p25": 0.0,
+        "p75": 0.0,
         "p90": 0.0,
-        "std": 49.58
+        "std": 54.74
       },
-      "expected_sales": 0.105,
-      "p_at_least_one_sale": 0.0704,
-      "p_hit_income_target": 0.0065,
+      "expected_sales": 0.12,
+      "p_at_least_one_sale": 0.0802,
+      "p_hit_income_target": 0.0081,
       "creator_hours": 40.0,
-      "revenue_per_creator_hour": 0.25,
-      "sharpe_like": 0.2027,
-      "ranking_metric_value": 0.0704047,
+      "revenue_per_creator_hour": 0.29,
+      "sharpe_like": 0.2113,
+      "ranking_metric_value": 0.0801769,
       "selection_run": null,
+      "channels": {
+        "promo_impressions": 504.0,
+        "social_expected_sales": 0.12,
+        "warm_expected_sales": 0.0,
+        "warm_share": 0.0
+      },
       "outreach_expected_sales": 0.0,
       "outreach_scale": 1.0,
       "within_time_budget": false,
@@ -1392,7 +1555,34 @@
         ],
         "creation_hours": 40.0,
         "hours_per_sale": 0.0,
-        "ai_assisted": false
+        "ai_assisted": false,
+        "basis": "sourced"
+      },
+      "launch": {
+        "days": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "expected_sales": [
+          0.048,
+          0.018,
+          0.012,
+          0.012,
+          0.0108,
+          0.0096,
+          0.0096
+        ],
+        "cart_close_day": null
+      },
+      "sanity": {
+        "purchases_per_1000": 0.2434,
+        "cold_traffic": 0.01,
+        "warm_email": 186.0
       },
       "capacity": null,
       "p_capacity_binds": 0.0,
@@ -1401,7 +1591,7 @@
         "effective_centre": 554.4,
         "sigma": 0.6154,
         "source": "profile",
-        "source_note": "Reach uses the profile's average views per post.",
+        "source_note": "Promo impressions use the profile's average views per post.",
         "p10": 187.2,
         "p50": 415.2,
         "p90": 911.4
@@ -1409,9 +1599,9 @@
       "conversion": {
         "tier": "under_1k",
         "revenue_anchor": 89.0,
-        "typical_reach": 4287.0,
-        "conversion_adjustment": 0.641,
-        "base_conversion": 0.000198619,
+        "typical_reach": 4328.2,
+        "conversion_adjustment": 0.765,
+        "base_conversion": 0.000234787,
         "price_factor": 0.8059,
         "price_factor_unclipped": 0.8059,
         "fit_factor": 1.1324,
@@ -1422,94 +1612,95 @@
         "warm_network_factor": 1.0,
         "stacked_multiplier": 1.0763,
         "clip_factor": 1.0,
-        "prior_mean": 0.000172274,
+        "prior_mean": 0.000203644,
         "prior_pseudo_sales": 5.0,
-        "prior_pseudo_viewers": 29023.6,
-        "posterior_mean": 0.000206451,
-        "weight_on_own_data": 0.0136,
+        "prior_pseudo_viewers": 24552.6,
+        "posterior_mean": 0.000243443,
+        "weight_on_own_data": 0.016,
         "alpha": 6.07454,
-        "beta": 29417.5
+        "beta": 24946.6
       },
       "drivers": {
-        "unit": "purchases per viewer of the promotion posts",
-        "base_rate": 0.00019861867539059825,
-        "base_reason": "Stan average of $89 per month at 312 followers, divided by the $67 average sale and a typical reach of 4,287 viewers (typical views per post 1,191 from the YouNiverse slope 0.71, x 6 posts x 0.6 overlap), times the calibration adjustment 0.64.",
+        "unit": "purchases per promo impression (views summed over the promotion posts)",
+        "base_rate": 0.0002347865685613431,
+        "base_reason": "Stan average of $89 per month at 316 followers, divided by the $67 average sale and a typical 4,328 promo impressions (typical views per post 1,202 from the YouNiverse slope 0.71, x 6 posts x 0.6 promo reach factor), times the calibration adjustment 0.77. Below 316 followers the rate per impression is held at its value there (this account has 312).",
         "steps": [
           {
             "key": "price",
             "label": "Price",
             "value": 0.8059018297219094,
-            "rate_after": 0.0001600671539142251,
+            "rate_after": 0.00018921492519771493,
             "reason": "Priced at $96, above the $67 anchor: dearer products convert less often (elasticity 0.6)."
           },
           {
             "key": "fit",
             "label": "Fit",
             "value": 1.13,
-            "rate_after": 0.00018087588392307435,
+            "rate_after": 0.00021381286547341786,
             "reason": "Interview fit score 0.63, give or take 0.10 (0.5 is neutral): a strong match between this person and this product."
           },
           {
             "key": "experience",
             "label": "Experience",
             "value": 1.0,
-            "rate_after": 0.00018087588392307435,
+            "rate_after": 0.00021381286547341786,
             "reason": "No experience entries in the profile: no adjustment."
           },
           {
             "key": "fit_shrinkage",
             "label": "Fit shrinkage",
             "value": 1.002147082294086,
-            "rate_after": 0.0001812642393308727,
+            "rate_after": 0.0002142719392911236,
             "reason": "Fit 0.63 shrunk to 0.63, toward the mean of all 5 candidates (0.64), keeping 60% of the gap: a score is a noisy reading and the best of several is partly luck (Smith and Winkler 2006)."
           },
           {
             "key": "format",
             "label": "Format demand",
             "value": 0.864,
-            "rate_after": 0.00015661230278187402,
+            "rate_after": 0.0001851309555475308,
             "reason": "Format demand: courses sold 300,000 units on Stan in 2025, below the average of the formats with data."
           },
           {
             "key": "segment",
             "label": "Target segment",
             "value": 1.1,
-            "rate_after": 0.00017227353306006145,
+            "rate_after": 0.0002036440511022839,
             "reason": "Targets Night-shift nurses: 55% of the audience x relevance 2."
           },
           {
             "key": "purchasing_power",
             "label": "Purchasing power",
             "value": 1.0,
-            "rate_after": 0.00017227353306006145,
+            "rate_after": 0.0002036440511022839,
             "reason": "No country mix in the profile: no adjustment."
           },
           {
             "key": "warm_network",
             "label": "Warm network",
             "value": 1.0,
-            "rate_after": 0.00017227353306006145,
+            "rate_after": 0.0002036440511022839,
             "reason": "No warm network in the profile: no adjustment."
           },
           {
             "key": "clip",
             "label": "Multiplier clip",
             "value": 1.0,
-            "rate_after": 0.00017227353306006145,
+            "rate_after": 0.0002036440511022839,
             "reason": "Stacked fit x format x segment x purchasing power x warm network multiplier 1.08 is inside the 0.33 to 3 band: no adjustment."
           },
           {
             "key": "own_data",
             "label": "Own sales data",
-            "value": 1.198391069509941,
-            "rate_after": 0.0002064510635321032,
-            "reason": "Own history: 2 sales from 400 viewers at $15, worth 1.07 sales at this price (weight 1% against the prior)."
+            "value": 1.1954317494505569,
+            "rate_after": 0.00024344256427440183,
+            "reason": "Own history: 2 sales from 400 impressions at $15, worth 1.07 sales at this price (weight 2% against the prior)."
           }
         ],
-        "final_rate": 0.00020645106353210318,
+        "final_rate": 0.00024344256427440185,
         "clipped": false
       },
-      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 7%).",
+      "key_risk": "More likely than not to make zero sales in 30 days (chance of a first sale is 8%).",
+      "key_risk_source": "model",
       "notes": [
         "Over budget: needs about 40 creator-hours; the 30-day budget is 20."
       ],
@@ -1658,14 +1849,14 @@
     ],
     "winner": "Night Shift Money Reset",
     "metric": "p_sale",
-    "selection_estimate": 0.149524,
-    "resimulated_estimate": 0.148303,
-    "change": -0.0012215,
-    "relative_change": -0.0082,
+    "selection_estimate": 0.16686,
+    "resimulated_estimate": 0.165385,
+    "change": -0.00147462,
+    "relative_change": -0.0088,
     "expected_revenue": {
-      "selection": 14.39,
-      "resimulated": 15.23,
-      "change": 0.84
+      "selection": 16.77,
+      "resimulated": 17.64,
+      "change": 0.87
     }
   },
   "best_pair": {
@@ -1674,24 +1865,24 @@
       "First Year on Nights: 1:1 call"
     ],
     "same_segment": false,
-    "correlation": 0.4529,
+    "correlation": 0.4776,
     "revenue": {
-      "mean": 22.36,
+      "mean": 25.82,
       "median": 0.0,
       "p10": 0.0,
       "p90": 51.0,
-      "std": 106.2
+      "std": 116.4
     },
-    "p_at_least_one_sale": 0.1639,
+    "p_at_least_one_sale": 0.1799,
     "creator_hours": 12.1,
     "within_time_budget": true,
-    "revenue_per_creator_hour": 1.85,
-    "sharpe_like": 0.2629,
+    "revenue_per_creator_hour": 2.14,
+    "sharpe_like": 0.2674,
     "time_split": {
-      "Night Shift Money Reset": 0.6744,
-      "First Year on Nights: 1:1 call": 0.3256
+      "Night Shift Money Reset": 0.6617,
+      "First Year on Nights: 1:1 call": 0.3383
     },
-    "full_kelly_share_first": 0.8488,
+    "full_kelly_share_first": 0.8233,
     "method": "heuristic: half-Kelly style split of edge over variance, capped"
   },
   "pairs": [
@@ -1701,24 +1892,24 @@
         "First Year on Nights: 1:1 call"
       ],
       "same_segment": false,
-      "correlation": 0.4529,
+      "correlation": 0.4776,
       "revenue": {
-        "mean": 22.36,
+        "mean": 25.82,
         "median": 0.0,
         "p10": 0.0,
         "p90": 51.0,
-        "std": 106.2
+        "std": 116.4
       },
-      "p_at_least_one_sale": 0.1639,
+      "p_at_least_one_sale": 0.1799,
       "creator_hours": 12.1,
       "within_time_budget": true,
-      "revenue_per_creator_hour": 1.85,
-      "sharpe_like": 0.2629,
+      "revenue_per_creator_hour": 2.14,
+      "sharpe_like": 0.2674,
       "time_split": {
-        "Night Shift Money Reset": 0.6744,
-        "First Year on Nights: 1:1 call": 0.3256
+        "Night Shift Money Reset": 0.6617,
+        "First Year on Nights: 1:1 call": 0.3383
       },
-      "full_kelly_share_first": 0.8488,
+      "full_kelly_share_first": 0.8233,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     },
     {
@@ -1727,24 +1918,50 @@
         "Sustainable Nights mini course"
       ],
       "same_segment": true,
-      "correlation": 0.5856,
+      "correlation": 0.6407,
       "revenue": {
-        "mean": 24.44,
+        "mean": 28.34,
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 96.0,
+        "std": 115.79
+      },
+      "p_at_least_one_sale": 0.204,
+      "creator_hours": 52.0,
+      "within_time_budget": false,
+      "revenue_per_creator_hour": 0.54,
+      "sharpe_like": 0.2447,
+      "time_split": {
+        "Night Shift Money Reset": 0.3486,
+        "Sustainable Nights mini course": 0.6514
+      },
+      "full_kelly_share_first": 0.1973,
+      "method": "heuristic: half-Kelly style split of edge over variance, capped"
+    },
+    {
+      "products": [
+        "Night Shift Money Reset",
+        "Night Shift Circle"
+      ],
+      "same_segment": true,
+      "correlation": 0.7037,
+      "revenue": {
+        "mean": 25.36,
         "median": 0.0,
         "p10": 0.0,
         "p90": 51.0,
-        "std": 99.15
+        "std": 105.92
       },
-      "p_at_least_one_sale": 0.1849,
-      "creator_hours": 52.0,
+      "p_at_least_one_sale": 0.239,
+      "creator_hours": 36.0,
       "within_time_budget": false,
-      "revenue_per_creator_hour": 0.47,
-      "sharpe_like": 0.2465,
+      "revenue_per_creator_hour": 0.7,
+      "sharpe_like": 0.2394,
       "time_split": {
-        "Night Shift Money Reset": 0.3588,
-        "Sustainable Nights mini course": 0.6412
+        "Night Shift Money Reset": 0.369,
+        "Night Shift Circle": 0.631
       },
-      "full_kelly_share_first": 0.2177,
+      "full_kelly_share_first": 0.238,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     },
     {
@@ -1753,50 +1970,24 @@
         "Debt Free on a Nurse's Pay workshop"
       ],
       "same_segment": false,
-      "correlation": 0.5203,
+      "correlation": 0.4538,
       "revenue": {
-        "mean": 19.07,
+        "mean": 22.2,
         "median": 0.0,
         "p10": 0.0,
         "p90": 51.0,
-        "std": 79.82
+        "std": 93.04
       },
-      "p_at_least_one_sale": 0.1761,
+      "p_at_least_one_sale": 0.1923,
       "creator_hours": 20.0,
       "within_time_budget": true,
-      "revenue_per_creator_hour": 0.95,
-      "sharpe_like": 0.2389,
+      "revenue_per_creator_hour": 1.11,
+      "sharpe_like": 0.2386,
       "time_split": {
-        "Night Shift Money Reset": 0.4938,
-        "Debt Free on a Nurse's Pay workshop": 0.5062
+        "Night Shift Money Reset": 0.4984,
+        "Debt Free on a Nurse's Pay workshop": 0.5016
       },
-      "full_kelly_share_first": 0.4876,
-      "method": "heuristic: half-Kelly style split of edge over variance, capped"
-    },
-    {
-      "products": [
-        "Night Shift Money Reset",
-        "Night Shift Circle"
-      ],
-      "same_segment": true,
-      "correlation": 0.7129,
-      "revenue": {
-        "mean": 21.75,
-        "median": 0.0,
-        "p10": 0.0,
-        "p90": 51.0,
-        "std": 91.72
-      },
-      "p_at_least_one_sale": 0.216,
-      "creator_hours": 36.0,
-      "within_time_budget": false,
-      "revenue_per_creator_hour": 0.6,
-      "sharpe_like": 0.2372,
-      "time_split": {
-        "Night Shift Money Reset": 0.3802,
-        "Night Shift Circle": 0.6198
-      },
-      "full_kelly_share_first": 0.2605,
+      "full_kelly_share_first": 0.4968,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     },
     {
@@ -1805,102 +1996,24 @@
         "Sustainable Nights mini course"
       ],
       "same_segment": true,
-      "correlation": 0.5659,
+      "correlation": 0.6443,
       "revenue": {
-        "mean": 17.41,
+        "mean": 20.15,
         "median": 0.0,
         "p10": 0.0,
-        "p90": 33.0,
-        "std": 76.82
+        "p90": 66.0,
+        "std": 87.16
       },
-      "p_at_least_one_sale": 0.1631,
+      "p_at_least_one_sale": 0.1835,
       "creator_hours": 64.0,
       "within_time_budget": false,
-      "revenue_per_creator_hour": 0.27,
-      "sharpe_like": 0.2267,
-      "time_split": {
-        "Night Shift Circle": 0.4707,
-        "Sustainable Nights mini course": 0.5293
-      },
-      "full_kelly_share_first": 0.4413,
-      "method": "heuristic: half-Kelly style split of edge over variance, capped"
-    },
-    {
-      "products": [
-        "Debt Free on a Nurse's Pay workshop",
-        "Sustainable Nights mini course"
-      ],
-      "same_segment": false,
-      "correlation": 0.424,
-      "revenue": {
-        "mean": 14.73,
-        "median": 0.0,
-        "p10": 0.0,
-        "p90": 68.0,
-        "std": 66.46
-      },
-      "p_at_least_one_sale": 0.1077,
-      "creator_hours": 48.0,
-      "within_time_budget": false,
       "revenue_per_creator_hour": 0.31,
-      "sharpe_like": 0.2216,
+      "sharpe_like": 0.2312,
       "time_split": {
-        "Debt Free on a Nurse's Pay workshop": 0.3631,
-        "Sustainable Nights mini course": 0.6369
+        "Night Shift Circle": 0.4702,
+        "Sustainable Nights mini course": 0.5298
       },
-      "full_kelly_share_first": 0.2262,
-      "method": "heuristic: half-Kelly style split of edge over variance, capped"
-    },
-    {
-      "products": [
-        "First Year on Nights: 1:1 call",
-        "Sustainable Nights mini course"
-      ],
-      "same_segment": false,
-      "correlation": 0.3167,
-      "revenue": {
-        "mean": 18.02,
-        "median": 0.0,
-        "p10": 0.0,
-        "p90": 0.0,
-        "std": 91.67
-      },
-      "p_at_least_one_sale": 0.0928,
-      "creator_hours": 40.1,
-      "within_time_budget": false,
-      "revenue_per_creator_hour": 0.45,
-      "sharpe_like": 0.2149,
-      "time_split": {
-        "First Year on Nights: 1:1 call": 0.3,
-        "Sustainable Nights mini course": 0.7
-      },
-      "full_kelly_share_first": 0.0472,
-      "method": "heuristic: half-Kelly style split of edge over variance, capped"
-    },
-    {
-      "products": [
-        "Debt Free on a Nurse's Pay workshop",
-        "Night Shift Circle"
-      ],
-      "same_segment": false,
-      "correlation": 0.5072,
-      "revenue": {
-        "mean": 12.04,
-        "median": 0.0,
-        "p10": 0.0,
-        "p90": 33.0,
-        "std": 56.57
-      },
-      "p_at_least_one_sale": 0.1518,
-      "creator_hours": 32.0,
-      "within_time_budget": false,
-      "revenue_per_creator_hour": 0.38,
-      "sharpe_like": 0.2129,
-      "time_split": {
-        "Debt Free on a Nurse's Pay workshop": 0.3851,
-        "Night Shift Circle": 0.6149
-      },
-      "full_kelly_share_first": 0.2701,
+      "full_kelly_share_first": 0.4404,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     },
     {
@@ -1909,24 +2022,102 @@
         "Night Shift Circle"
       ],
       "same_segment": false,
-      "correlation": 0.4334,
+      "correlation": 0.4109,
       "revenue": {
-        "mean": 15.33,
+        "mean": 17.64,
         "median": 0.0,
         "p10": 0.0,
         "p90": 33.0,
-        "std": 85.76
+        "std": 87.81
       },
-      "p_at_least_one_sale": 0.1394,
+      "p_at_least_one_sale": 0.1596,
       "creator_hours": 24.1,
       "within_time_budget": false,
-      "revenue_per_creator_hour": 0.64,
-      "sharpe_like": 0.2117,
+      "revenue_per_creator_hour": 0.73,
+      "sharpe_like": 0.231,
       "time_split": {
         "First Year on Nights: 1:1 call": 0.3,
         "Night Shift Circle": 0.7
       },
-      "full_kelly_share_first": 0.059,
+      "full_kelly_share_first": 0.0628,
+      "method": "heuristic: half-Kelly style split of edge over variance, capped"
+    },
+    {
+      "products": [
+        "First Year on Nights: 1:1 call",
+        "Sustainable Nights mini course"
+      ],
+      "same_segment": false,
+      "correlation": 0.3941,
+      "revenue": {
+        "mean": 20.62,
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 96.0,
+        "std": 97.95
+      },
+      "p_at_least_one_sale": 0.1037,
+      "creator_hours": 40.1,
+      "within_time_budget": false,
+      "revenue_per_creator_hour": 0.51,
+      "sharpe_like": 0.2286,
+      "time_split": {
+        "First Year on Nights: 1:1 call": 0.3,
+        "Sustainable Nights mini course": 0.7
+      },
+      "full_kelly_share_first": 0.0501,
+      "method": "heuristic: half-Kelly style split of edge over variance, capped"
+    },
+    {
+      "products": [
+        "Debt Free on a Nurse's Pay workshop",
+        "Sustainable Nights mini course"
+      ],
+      "same_segment": false,
+      "correlation": 0.3982,
+      "revenue": {
+        "mean": 17.0,
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 68.0,
+        "std": 74.79
+      },
+      "p_at_least_one_sale": 0.1187,
+      "creator_hours": 48.0,
+      "within_time_budget": false,
+      "revenue_per_creator_hour": 0.35,
+      "sharpe_like": 0.2273,
+      "time_split": {
+        "Debt Free on a Nurse's Pay workshop": 0.3497,
+        "Sustainable Nights mini course": 0.6503
+      },
+      "full_kelly_share_first": 0.1993,
+      "method": "heuristic: half-Kelly style split of edge over variance, capped"
+    },
+    {
+      "products": [
+        "Debt Free on a Nurse's Pay workshop",
+        "Night Shift Circle"
+      ],
+      "same_segment": false,
+      "correlation": 0.4162,
+      "revenue": {
+        "mean": 14.02,
+        "median": 0.0,
+        "p10": 0.0,
+        "p90": 33.0,
+        "std": 63.08
+      },
+      "p_at_least_one_sale": 0.1721,
+      "creator_hours": 32.0,
+      "within_time_budget": false,
+      "revenue_per_creator_hour": 0.44,
+      "sharpe_like": 0.2223,
+      "time_split": {
+        "Debt Free on a Nurse's Pay workshop": 0.3702,
+        "Night Shift Circle": 0.6298
+      },
+      "full_kelly_share_first": 0.2403,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     },
     {
@@ -1935,24 +2126,24 @@
         "First Year on Nights: 1:1 call"
       ],
       "same_segment": true,
-      "correlation": 0.5839,
+      "correlation": 0.6525,
       "revenue": {
-        "mean": 12.64,
+        "mean": 14.49,
         "median": 0.0,
         "p10": 0.0,
         "p90": 0.0,
-        "std": 82.51
+        "std": 88.17
       },
-      "p_at_least_one_sale": 0.0718,
+      "p_at_least_one_sale": 0.0802,
       "creator_hours": 8.1,
       "within_time_budget": true,
-      "revenue_per_creator_hour": 1.57,
-      "sharpe_like": 0.2085,
+      "revenue_per_creator_hour": 1.79,
+      "sharpe_like": 0.222,
       "time_split": {
-        "Debt Free on a Nurse's Pay workshop": 0.6776,
-        "First Year on Nights: 1:1 call": 0.3224
+        "Debt Free on a Nurse's Pay workshop": 0.6626,
+        "First Year on Nights: 1:1 call": 0.3374
       },
-      "full_kelly_share_first": 0.8551,
+      "full_kelly_share_first": 0.8252,
       "method": "heuristic: half-Kelly style split of edge over variance, capped"
     }
   ],
@@ -1969,12 +2160,28 @@
     "purchasing_power": true,
     "warm_network": true,
     "warm_conversion_multiplier": 1.25,
-    "outreach_purchase_rate": 0.02,
+    "outreach_rate_low_price": 0.05,
+    "outreach_rate_high_price": 0.025,
+    "outreach_rate_call": 0.02,
+    "outreach_price_anchors": [
+      39.0,
+      99.0
+    ],
+    "outreach_tie_multiplier": {
+      "close": 2.0,
+      "acquaintance": 0.5,
+      "unspecified": 1.0
+    },
     "creator_heterogeneity": true,
     "creator_sigma_h": 1.6,
     "creator_sigma_h_range": [
       1.2,
       2.0
+    ],
+    "creator_sigma_warm": 1.0,
+    "creator_sigma_warm_range": [
+      0.6,
+      1.6
     ],
     "stability_runs": 1000,
     "stability_loading_concentration": 20.0,
@@ -2072,10 +2279,10 @@
       "100k_plus": 583852.8311817539
     },
     "tier_conversion_adjustment": {
-      "under_1k": 0.641,
-      "1k_10k": 0.814,
-      "10k_100k": 0.809,
-      "100k_plus": 0.966
+      "under_1k": 0.765,
+      "1k_10k": 0.797,
+      "10k_100k": 0.811,
+      "100k_plus": 0.965
     },
     "interpolate_tiers": true,
     "weeks_per_month": 4.0,
@@ -2137,14 +2344,14 @@
     ],
     "matches_engine_ranking": true,
     "base_top": "Night Shift Money Reset",
-    "p_top_unchanged": 0.749,
-    "mean_kendall_tau": 0.7012,
+    "p_top_unchanged": 0.75,
+    "mean_kendall_tau": 0.7266,
     "top_share": {
-      "Night Shift Money Reset": 0.749,
-      "Debt Free on a Nurse's Pay workshop": 0.111,
-      "First Year on Nights: 1:1 call": 0.086,
-      "Night Shift Circle": 0.039,
-      "Sustainable Nights mini course": 0.015
+      "Night Shift Money Reset": 0.75,
+      "Debt Free on a Nurse's Pay workshop": 0.141,
+      "Night Shift Circle": 0.06,
+      "First Year on Nights: 1:1 call": 0.03,
+      "Sustainable Nights mini course": 0.019
     },
     "most_flipping_parameter": {
       "parameter": "download_hours.guide",
@@ -2338,6 +2545,16 @@
         "new_top": null
       },
       {
+        "parameter": "overlap_discount",
+        "base": 0.6,
+        "range": [
+          0.414286,
+          0.985714
+        ],
+        "flip_share": 0.0,
+        "new_top": null
+      },
+      {
         "parameter": "recency_half_life_years",
         "base": 5.0,
         "range": [
@@ -2462,6 +2679,10 @@
       "loadings": "Dirichlet centred on the tier weights of community, course, download, meeting, webinar, concentration 20, rescaled to keep their total 3.25",
       "experience": "19 parameters, each times a uniform factor in 0.75 to 1.25, including the fit shift 0.15",
       "ranged": {
+        "overlap_discount": [
+          0.4,
+          1.0
+        ],
         "creator_sigma_h": [
           1.2,
           2.0
@@ -2488,9 +2709,399 @@
         ]
       }
     },
-    "note": "Reranks reuse the main run's draws (common random numbers) with each product's conversion rescaled; Kendall tau covers the full ranking, infeasible products included. One-at-a-time: each parameter moved alone over 21 quantiles of its own perturbation range. ASSUMPTION: the perturbation sizes are our own choices."
+    "note": "Reranks reuse the main run's draws (common random numbers) with each product's conversion rescaled; Kendall tau covers the full ranking, infeasible products included. One-at-a-time: each parameter moved alone over 21 quantiles of its own perturbation range. ASSUMPTION: the perturbation sizes are our own choices.",
+    "shown_top": "Night Shift Money Reset",
+    "base_top_is_shown_top": true
   },
-  "summary": "TRADE TICKETS for @demo_tiny\n312 followers on instagram (tier Under 1K, Stan tier mean $89 per month)\nFirst 30 days, 10,000 draws per product, seed 42\nRanked by fit to the hours budget, then chance of at least one sale; within 2 points the higher expected revenue goes first\nReach uses the profile's average views per post.\nCreator spread: each draw is a different possible creator (lognormal, sigma 1.57, narrowed by own sales data), so the median is below the mean and the chance of a sale is below what the tier average alone implies.\n\n#1  Night Shift Money Reset  [download, $51]  for: Night-shift nurses\n    Expected $15 | median $0 | p10 to p90: $0 to $51\n    P(at least one sale) 15% | $1.27 per creator-hour (12 h) | P(hit $200 target) 2%\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 15%).\n    Fresh re-simulation shown. Selection run had: P(sale) 14.9%, expected $14\n\n#2  Debt Free on a Nurse's Pay workshop  [webinar, $68]  for: Nursing students\n    Expected $5 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 5% | $0.64 per creator-hour (8 h) | P(hit $200 target) 0%\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 5%).\n    Fresh re-simulation shown. Selection run had: P(sale) 5.0%, expected $5\n\n#3  First Year on Nights: 1:1 call  [meeting, $191]  for: Nursing students\n    Expected $8 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 3% | $127.33 per creator-hour (0 h) | P(hit $200 target) 0%\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 3%).\n\n#4  Night Shift Circle  [community, $33]  for: Night-shift nurses\n    Expected $7 | median $0 | p10 to p90: $0 to $33\n    P(at least one sale) 13% | $0.31 per creator-hour (24 h) | P(hit $200 target) 0%\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 13%).\n\n#5  Sustainable Nights mini course  [course, $96]  for: Night-shift nurses\n    Expected $10 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 7% | $0.25 per creator-hour (40 h) | P(hit $200 target) 1%\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 7%).\n\nWINNER'S CURSE CHECK (Smith and Winkler 2006)\n    The top 2 were re-simulated on an independent random stream after ranking.\n    Night Shift Money Reset: chance of a first sale was 15.0% in the selection run and 14.8% fresh (dropped 0.1 points)\n    Its expected revenue went from $14.39 to $15.23.\n    Ranks are from the selection run; re-simulated tickets show the fresh figures.\n\nBEST PAIR (heuristic): Night Shift Money Reset + First Year on Nights: 1:1 call\n    Combined expected $22 | p10 to p90: $0 to $51\n    Sharpe-like 0.26 | revenue correlation 0.45 (different segments)\n    Suggested time split: Night Shift Money Reset 67%, First Year on Nights: 1:1 call 33%\n\nRANK STABILITY (1000 reruns with the experience assumptions perturbed)\n  #1 (Night Shift Money Reset) stays #1 in 75% of runs; mean Kendall tau of the full ranking 0.70.\n  Most sensitive single parameter: download_hours.guide (base 12) flips #1 in 24% of its range, to Debt Free on a Nurse's Pay workshop.\n\nCAVEATS\n  - Priors come from Stan platform averages, which are right-skewed and selection-biased: most creators earn less than the mean.\n  - Ranges are the model's beliefs before launch. They have not been checked against real launches yet.\n  - Lines marked ASSUMPTION in model/priors.py are our own choices, not data.\n  - The pair ranking and the time split are heuristics, not optimal advice.",
+  "key_assumption": null,
+  "summary": "TRADE TICKETS for @demo_tiny\n312 followers on instagram (tier Under 1K, Stan tier mean $89 per month)\nFirst 30 days, 10,000 draws per product, seed 42\nRanked by fit to the hours budget, then chance of at least one sale; when a product is within 2 points of the one directly above it, the higher expected revenue goes first; ranked on the figures shown\nPromo impressions use the profile's average views per post.\nCreator spread: each draw is a different possible creator (lognormal, sigma 1.57 for the posts, narrowed by own sales data), so the median is below the mean and the chance of a sale is below what the tier average alone implies.\n\n#1  Night Shift Money Reset  [download, $51]  for: Night-shift nurses\n    Expected $18 | median $0 | p10 to p90: $0 to $51\n    P(at least one sale) 17% | $1.47 per creator-hour (12 h) | P(hit $200 target) 2%\n    Launch week: 0.1 sales on day 1, 0.2 by day 3, 0.3 by day 7 | 0.679 purchases per 1,000 promo impressions (band 0.01 to 186)\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 17%).\n    Fresh re-simulation shown. Selection run had: P(sale) 16.7%, expected $17\n\n#2  Debt Free on a Nurse's Pay workshop  [webinar, $68]  for: Nursing students\n    Expected $6 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 6% | $0.73 per creator-hour (8 h) | P(hit $200 target) 0%\n    Launch week: 0.0 sales on day 1, 0.1 by day 3, 0.1 by day 7 | 0.161 purchases per 1,000 promo impressions (band 0.01 to 186)\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 6%).\n    Fresh re-simulation shown. Selection run had: P(sale) 5.7%, expected $5\n\n#3  First Year on Nights: 1:1 call  [meeting, $191]  for: Nursing students\n    Expected $9 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 3% | $127.33 per creator-hour (0 h) | P(hit $200 target) 1%\n    Launch week: 0.0 sales on day 1, 0.0 by day 3, 0.0 by day 7 | 0.0852 purchases per 1,000 promo impressions (band 0.01 to 186)\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 3%).\n\n#4  Night Shift Circle  [community, $33]  for: Night-shift nurses\n    Expected $9 | median $0 | p10 to p90: $0 to $33\n    P(at least one sale) 14% | $0.36 per creator-hour (24 h) | P(hit $200 target) 0%\n    Launch week: 0.1 sales on day 1, 0.2 by day 3, 0.3 by day 7 | 0.527 purchases per 1,000 promo impressions (band 0.01 to 186)\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 14%).\n\n#5  Sustainable Nights mini course  [course, $96]  for: Night-shift nurses\n    Expected $12 | median $0 | p10 to p90: $0 to $0\n    P(at least one sale) 8% | $0.29 per creator-hour (40 h) | P(hit $200 target) 1%\n    Launch week: 0.0 sales on day 1, 0.1 by day 3, 0.1 by day 7 | 0.243 purchases per 1,000 promo impressions (band 0.01 to 186)\n    Key risk: More likely than not to make zero sales in 30 days (chance of a first sale is 8%).\n\nWINNER'S CURSE CHECK (Smith and Winkler 2006)\n    The top 2 were re-simulated on an independent random stream after ranking.\n    Night Shift Money Reset: chance of a first sale was 16.7% in the selection run and 16.5% fresh (dropped 0.1 points)\n    Its expected revenue went from $16.77 to $17.64.\n    Re-simulated tickets show the fresh figures, and the ranking uses the figures shown.\n\nBEST PAIR (heuristic): Night Shift Money Reset + First Year on Nights: 1:1 call\n    Combined expected $26 | p10 to p90: $0 to $51\n    Sharpe-like 0.27 | revenue correlation 0.48 (different segments)\n    Suggested time split: Night Shift Money Reset 66%, First Year on Nights: 1:1 call 34%\n\nRANK STABILITY (1000 reruns with the experience assumptions perturbed)\n  #1 (Night Shift Money Reset) stays #1 in 75% of runs; mean Kendall tau of the full ranking 0.73.\n  Most sensitive single parameter: download_hours.guide (base 12) flips #1 in 24% of its range, to Debt Free on a Nurse's Pay workshop.\n\nCAVEATS\n  - Priors come from Stan platform averages, which are right-skewed and selection-biased: most creators earn less than the mean.\n  - Ranges are the model's beliefs before launch. They have not been checked against real launches yet.\n  - Lines marked ASSUMPTION in model/priors.py are our own choices, not data.\n  - The pair ranking and the time split are heuristics, not optimal advice.",
+  "surface": {
+    "product": "Night Shift Money Reset",
+    "x": {
+      "label": "Price ($)",
+      "values": [
+        12.75,
+        16.4,
+        21.11,
+        27.16,
+        34.94,
+        44.96,
+        57.85,
+        74.43,
+        95.77,
+        123.23,
+        158.55,
+        204.0
+      ]
+    },
+    "y": {
+      "label": "Promo impressions (x expected)",
+      "values": [
+        0.25,
+        0.3217,
+        0.4139,
+        0.5325,
+        0.6852,
+        0.8816,
+        1.1343,
+        1.4595,
+        1.8779,
+        2.4162,
+        3.1088,
+        4.0
+      ]
+    },
+    "p_sale": [
+      [
+        0.0773,
+        0.0773,
+        0.0773,
+        0.0773,
+        0.0762,
+        0.0662,
+        0.0574,
+        0.0497,
+        0.0429,
+        0.0372,
+        0.0322,
+        0.0279
+      ],
+      [
+        0.0933,
+        0.0933,
+        0.0933,
+        0.0933,
+        0.0921,
+        0.0804,
+        0.07,
+        0.0608,
+        0.0528,
+        0.0458,
+        0.0398,
+        0.0346
+      ],
+      [
+        0.112,
+        0.112,
+        0.112,
+        0.112,
+        0.1105,
+        0.0969,
+        0.0847,
+        0.074,
+        0.0645,
+        0.0562,
+        0.049,
+        0.0427
+      ],
+      [
+        0.1336,
+        0.1336,
+        0.1336,
+        0.1336,
+        0.1319,
+        0.116,
+        0.1019,
+        0.0895,
+        0.0783,
+        0.0686,
+        0.06,
+        0.0524
+      ],
+      [
+        0.1583,
+        0.1583,
+        0.1583,
+        0.1583,
+        0.1564,
+        0.138,
+        0.1218,
+        0.1074,
+        0.0945,
+        0.0831,
+        0.073,
+        0.0641
+      ],
+      [
+        0.1863,
+        0.1863,
+        0.1863,
+        0.1863,
+        0.1842,
+        0.163,
+        0.1446,
+        0.1281,
+        0.1133,
+        0.1001,
+        0.0883,
+        0.0778
+      ],
+      [
+        0.2177,
+        0.2177,
+        0.2177,
+        0.2177,
+        0.2152,
+        0.1913,
+        0.1705,
+        0.1518,
+        0.135,
+        0.1198,
+        0.1062,
+        0.094
+      ],
+      [
+        0.2523,
+        0.2523,
+        0.2523,
+        0.2523,
+        0.2496,
+        0.223,
+        0.1997,
+        0.1786,
+        0.1597,
+        0.1424,
+        0.1267,
+        0.1127
+      ],
+      [
+        0.29,
+        0.29,
+        0.29,
+        0.29,
+        0.2872,
+        0.258,
+        0.2323,
+        0.2087,
+        0.1877,
+        0.1681,
+        0.1503,
+        0.1342
+      ],
+      [
+        0.3307,
+        0.3307,
+        0.3307,
+        0.3307,
+        0.3276,
+        0.2962,
+        0.2681,
+        0.2422,
+        0.219,
+        0.197,
+        0.177,
+        0.1588
+      ],
+      [
+        0.3738,
+        0.3738,
+        0.3738,
+        0.3738,
+        0.3706,
+        0.3374,
+        0.3072,
+        0.279,
+        0.2536,
+        0.2294,
+        0.2071,
+        0.1866
+      ],
+      [
+        0.419,
+        0.419,
+        0.419,
+        0.419,
+        0.4157,
+        0.3811,
+        0.3491,
+        0.3189,
+        0.2914,
+        0.265,
+        0.2405,
+        0.2178
+      ]
+    ],
+    "expected": [
+      [
+        1.53,
+        1.97,
+        2.54,
+        3.26,
+        4.12,
+        4.32,
+        4.64,
+        5.0,
+        5.4,
+        5.85,
+        6.35,
+        6.91
+      ],
+      [
+        1.97,
+        2.54,
+        3.26,
+        4.2,
+        5.3,
+        5.56,
+        5.97,
+        6.43,
+        6.95,
+        7.53,
+        8.17,
+        8.89
+      ],
+      [
+        2.54,
+        3.26,
+        4.2,
+        5.4,
+        6.82,
+        7.16,
+        7.68,
+        8.27,
+        8.94,
+        9.68,
+        10.51,
+        11.44
+      ],
+      [
+        3.26,
+        4.2,
+        5.4,
+        6.95,
+        8.78,
+        9.21,
+        9.88,
+        10.64,
+        11.51,
+        12.46,
+        13.53,
+        14.71
+      ],
+      [
+        4.2,
+        5.4,
+        6.95,
+        8.94,
+        11.3,
+        11.85,
+        12.72,
+        13.69,
+        14.81,
+        16.03,
+        17.4,
+        18.93
+      ],
+      [
+        5.4,
+        6.95,
+        8.94,
+        11.5,
+        14.53,
+        15.25,
+        16.36,
+        17.62,
+        19.05,
+        20.63,
+        22.39,
+        24.36
+      ],
+      [
+        6.95,
+        8.94,
+        11.5,
+        14.8,
+        18.7,
+        19.62,
+        21.06,
+        22.67,
+        24.51,
+        26.54,
+        28.81,
+        31.34
+      ],
+      [
+        8.94,
+        11.5,
+        14.8,
+        19.05,
+        24.06,
+        25.24,
+        27.09,
+        29.17,
+        31.54,
+        34.15,
+        37.07,
+        40.33
+      ],
+      [
+        11.5,
+        14.8,
+        19.05,
+        24.51,
+        30.96,
+        32.48,
+        34.86,
+        37.53,
+        40.58,
+        43.94,
+        47.7,
+        51.89
+      ],
+      [
+        14.8,
+        19.05,
+        24.51,
+        31.53,
+        39.83,
+        41.79,
+        44.85,
+        48.29,
+        52.21,
+        56.54,
+        61.37,
+        66.77
+      ],
+      [
+        19.05,
+        24.51,
+        31.53,
+        40.57,
+        51.25,
+        53.77,
+        57.71,
+        62.13,
+        67.18,
+        72.74,
+        78.96,
+        85.9
+      ],
+      [
+        24.51,
+        31.53,
+        40.57,
+        52.2,
+        65.94,
+        69.18,
+        74.25,
+        79.94,
+        86.44,
+        93.6,
+        101.6,
+        110.53
+      ]
+    ],
+    "current": {
+      "x": 51.0,
+      "y": 1.0,
+      "p_sale": 0.1667,
+      "expected": 17.91,
+      "expected_se": 1.77
+    },
+    "draws_per_point": 2000,
+    "axis": "promo_impressions",
+    "note": "Rows are y (reach), columns are x (price): p_sale[i][j] is at y[i], x[j]. Everything else is held at the #1 ticket's inputs, on its own seed and random stream, 2000 draws per point. Reach scales the promo impressions only."
+  },
   "calibration": {
     "tolerance": 0.1,
     "all_within_tolerance": true,
@@ -2503,38 +3114,38 @@
         "tier": "under_1k",
         "label": "Under 1K",
         "stan_mean_monthly_revenue": 89.0,
-        "simulated_mean_monthly_revenue": 88.64,
-        "ratio": 0.996,
+        "simulated_mean_monthly_revenue": 88.83,
+        "ratio": 0.9981,
         "within_tolerance": true,
-        "share_with_a_sale": 0.3234,
-        "avg_per_sale": 65.8
+        "share_with_a_sale": 0.3177,
+        "avg_per_sale": 65.72
       },
       {
         "tier": "1k_10k",
         "label": "1K to 10K",
         "stan_mean_monthly_revenue": 273.0,
-        "simulated_mean_monthly_revenue": 271.33,
-        "ratio": 0.9939,
+        "simulated_mean_monthly_revenue": 271.21,
+        "ratio": 0.9934,
         "within_tolerance": true,
-        "share_with_a_sale": 0.5103,
-        "avg_per_sale": 64.16
+        "share_with_a_sale": 0.5113,
+        "avg_per_sale": 64.17
       },
       {
         "tier": "10k_100k",
         "label": "10K to 100K",
         "stan_mean_monthly_revenue": 666.0,
-        "simulated_mean_monthly_revenue": 662.74,
-        "ratio": 0.9951,
+        "simulated_mean_monthly_revenue": 662.6,
+        "ratio": 0.9949,
         "within_tolerance": true,
-        "share_with_a_sale": 0.6724,
+        "share_with_a_sale": 0.6722,
         "avg_per_sale": 62.24
       },
       {
         "tier": "100k_plus",
         "label": "100K+",
         "stan_mean_monthly_revenue": 1378.0,
-        "simulated_mean_monthly_revenue": 1389.13,
-        "ratio": 1.0081,
+        "simulated_mean_monthly_revenue": 1388.25,
+        "ratio": 1.0074,
         "within_tolerance": true,
         "share_with_a_sale": 0.7895,
         "avg_per_sale": 60.76

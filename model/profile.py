@@ -122,12 +122,42 @@ class Constraints:
 
 
 @dataclass(frozen=True)
+class LaunchResult:
+    """What one product did after launch: ``sales`` from ``views`` promo impressions over ``days``.
+
+    ``warm_sent`` is how many contacts were messaged directly and
+    ``warm_sales`` how many of ``sales`` came from those messages; both
+    optional, and only with a warm network.
+    """
+
+    product: str
+    days: int
+    views: float
+    sales: float
+    price: Optional[float] = None
+    warm_sent: Optional[float] = None
+    warm_sales: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class PastSales:
-    """The creator's own sales history: ``count`` sales from ``viewers`` views."""
+    """The creator's own sales history: ``count`` sales from ``viewers`` views.
+
+    ``warm_count`` of those sales came from ``warm_asked`` contacts asked
+    directly (both optional, given together). They update the direct outreach
+    rate and are left out of the per-view evidence.
+    """
 
     count: float
     viewers: float
     avg_price: Optional[float] = None
+    warm_count: Optional[float] = None
+    warm_asked: Optional[float] = None
+
+    @property
+    def view_count(self) -> float:
+        """Sales from views: ``count`` less ``warm_count``."""
+        return float(self.count) - float(self.warm_count or 0.0)
 
 
 VERIFICATION_LEVELS = tuple(priors.VERIFICATION_WEIGHT.keys())
@@ -233,6 +263,26 @@ def is_all_segments(name: str) -> bool:
 
 
 @dataclass(frozen=True)
+class ReferralHop:
+    """Observed referral figures for one hop (hop 1 = sent directly by the creator)."""
+
+    hop: int
+    sent: float
+    opened: float
+    bought: float
+    reshared: float
+
+
+@dataclass(frozen=True)
+class Referral:
+    """The referral chain: contacts who opted in to hear about the launch, and any observed tree."""
+
+    enabled: bool
+    opted_in_contacts: int
+    observed: Optional[List[ReferralHop]] = None
+
+
+@dataclass(frozen=True)
 class WarmNetwork:
     """People who know the creator: the warm share of reach and direct contacts.
 
@@ -250,6 +300,7 @@ class WarmNetwork:
     notes: str = ""
     close_contacts: int = 0
     acquaintance_contacts: int = 0
+    referral: Optional[Referral] = None
 
     @property
     def unspecified_contacts(self) -> int:
@@ -273,6 +324,7 @@ class Profile:
     experience: List[ExperienceEntry] = field(default_factory=list)
     as_of_year: Optional[float] = None
     warm_network: Optional[WarmNetwork] = None
+    launch_results: Optional[List[LaunchResult]] = None
 
     @property
     def missing_fields(self) -> List[str]:
@@ -695,6 +747,7 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
             "warm_network.close_contacts + acquaintance_contacts (%d) is more than reachable_contacts (%d)"
             % (close + acquaintance, contacts)
         )
+    referral = _parse_referral(data.get("referral"), data.get("referral_observed"), contacts, problems)
     if len(problems) > before:
         return None
     return WarmNetwork(
@@ -704,7 +757,65 @@ def _parse_warm_network(data: Any, problems: List[str]) -> Optional[WarmNetwork]
         notes=str(data.get("notes") or ""),
         close_contacts=close,
         acquaintance_contacts=acquaintance,
+        referral=referral,
     )
+
+
+def _parse_referral(data: Any, observed: Any, contacts: Optional[int], problems: List[str]) -> Optional[Referral]:
+    """warm_network.referral and warm_network.referral_observed (per-hop aggregates)."""
+    if data is None:
+        if observed is not None:
+            problems.append("warm_network.referral_observed needs warm_network.referral")
+        return None
+    if not isinstance(data, dict):
+        problems.append("warm_network.referral must be an object or null")
+        return None
+    enabled = data.get("enabled", False)
+    if not isinstance(enabled, bool):
+        problems.append("warm_network.referral.enabled must be true or false")
+        return None
+    opted = _number(data, "opted_in_contacts", "warm_network.referral", problems, required=enabled, minimum=0)
+    if opted is not None and opted != int(opted):
+        problems.append("warm_network.referral.opted_in_contacts must be a whole number, got %g" % opted)
+    if opted is not None and contacts is not None and opted > contacts:
+        problems.append(
+            "warm_network.referral.opted_in_contacts (%g) cannot exceed warm_network.reachable_contacts (%d)"
+            % (opted, contacts)
+        )
+    hops: Optional[List[ReferralHop]] = None
+    if observed is not None:
+        if not isinstance(observed, list):
+            problems.append("warm_network.referral_observed must be a list or null")
+        else:
+            hops = []
+            for i, item in enumerate(observed):
+                path = "warm_network.referral_observed[%d]" % i
+                if not isinstance(item, dict):
+                    problems.append(path + " must be an object")
+                    continue
+                values = {}
+                for key in ("hop", "sent", "opened", "bought", "reshared"):
+                    value = _number(item, key, path, problems, minimum=1 if key == "hop" else 0)
+                    if value is not None and value != int(value):
+                        problems.append("%s.%s must be a whole number, got %g" % (path, key, value))
+                    values[key] = value
+                if any(v is None for v in values.values()):
+                    continue
+                if values["hop"] != i + 1:
+                    problems.append("%s.hop is %g: hops must run 1, 2, 3 and so on in order" % (path, values["hop"]))
+                if values["opened"] > values["sent"]:
+                    problems.append("%s.opened (%g) cannot exceed sent (%g)" % (path, values["opened"], values["sent"]))
+                for key in ("bought", "reshared"):
+                    if values[key] > values["opened"]:
+                        problems.append(
+                            "%s.%s (%g) cannot exceed opened (%g)" % (path, key, values[key], values["opened"])
+                        )
+                hops.append(ReferralHop(int(values["hop"]), float(values["sent"]), float(values["opened"]),
+                                        float(values["bought"]), float(values["reshared"])))
+            hops = hops or None
+    if opted is None:
+        return None
+    return Referral(enabled=enabled, opted_in_contacts=int(opted), observed=hops)
 
 
 def _parse_constraints(data: Any, problems: List[str]) -> Optional[Constraints]:
@@ -735,16 +846,129 @@ def _parse_past_sales(data: Any, problems: List[str]) -> Optional[PastSales]:
     avg_price = _number(
         data, "avg_price", "past_sales", problems, required=False, minimum=0, exclusive_minimum=True
     )
+    warm_count = _number(data, "warm_count", "past_sales", problems, required=False, minimum=0)
+    warm_asked = _number(data, "warm_asked", "past_sales", problems, required=False, minimum=0)
+    for key, value in (("warm_count", warm_count), ("warm_asked", warm_asked)):
+        if value is not None and value != int(value):
+            problems.append("past_sales.%s must be a whole number, got %g" % (key, value))
+    if (warm_count is None) != (warm_asked is None):
+        problems.append("past_sales.warm_count and past_sales.warm_asked go together: give both or neither")
+    if warm_count is not None and warm_asked is not None and warm_count > warm_asked:
+        problems.append(
+            "past_sales.warm_count (%g) cannot exceed past_sales.warm_asked (%g)" % (warm_count, warm_asked)
+        )
+    if warm_count is not None and count is not None and warm_count > count:
+        problems.append("past_sales.warm_count (%g) cannot exceed past_sales.count (%g)" % (warm_count, count))
     if count is None or viewers is None:
         return None
-    if count > viewers:
-        problems.append(
-            "past_sales.count (%g) cannot exceed past_sales.viewers (%g)" % (count, viewers)
+    if count - (warm_count or 0.0) > viewers:
+        if warm_count is None:
+            problems.append("past_sales.count (%g) cannot exceed past_sales.viewers (%g)" % (count, viewers))
+        else:
+            problems.append(
+                "past_sales.count less warm_count (%g) cannot exceed past_sales.viewers (%g)"
+                % (count - warm_count, viewers)
+            )
+        return None
+    if viewers == 0 and warm_count is None:
+        return None
+    if warm_count is not None and (warm_asked is None or warm_count > warm_asked or warm_count > count):
+        return None
+    return PastSales(count=count, viewers=viewers, avg_price=avg_price, warm_count=warm_count, warm_asked=warm_asked)
+
+
+def _parse_launch_results(
+    data: Any,
+    candidates: List[CandidateProduct],
+    problems: List[str],
+    warm_network: Optional[WarmNetwork] = None,
+) -> Optional[List[LaunchResult]]:
+    """The optional launch_results list: one entry per launched candidate."""
+    if data is None:
+        return None
+    if not isinstance(data, list):
+        problems.append("launch_results must be a list or null")
+        return None
+    if not data:
+        return None
+    names = [c.name for c in candidates]
+    results: List[LaunchResult] = []
+    seen = set()
+    for i, item in enumerate(data):
+        path = "launch_results[%d]" % i
+        if not isinstance(item, dict):
+            problems.append(path + " must be an object")
+            continue
+        count_before = len(problems)
+        product = item.get("product")
+        if not isinstance(product, str) or not product.strip():
+            problems.append(path + ".product is missing: give the name of one of candidate_products")
+            product = None
+        elif product.strip() not in names:
+            problems.append(
+                "%s.product %r is not one of candidate_products (%s)" % (path, product, ", ".join(names))
+            )
+        elif product.strip() in seen:
+            problems.append("%s.product %r appears twice: give one entry per product" % (path, product))
+        else:
+            seen.add(product.strip())
+        days = _number(item, "days", path, problems, minimum=1, maximum=30)
+        if days is not None and days != int(days):
+            problems.append("%s.days must be a whole number of days, got %g" % (path, days))
+        views = _number(item, "views", path, problems, minimum=0, exclusive_minimum=True)
+        sales = _number(item, "sales", path, problems, minimum=0)
+        if sales is not None and sales != int(sales):
+            problems.append("%s.sales must be a whole number, got %g" % (path, sales))
+        if views is not None and sales is not None and sales > views:
+            problems.append("%s.sales (%g) cannot exceed %s.views (%g)" % (path, sales, path, views))
+        price = _number(item, "price", path, problems, required=False, minimum=0, exclusive_minimum=True)
+        warm_sent = _number(item, "warm_sent", path, problems, required=False, minimum=0)
+        warm_sales = _number(item, "warm_sales", path, problems, required=False, minimum=0)
+        for key, value in (("warm_sent", warm_sent), ("warm_sales", warm_sales)):
+            if value is not None and value != int(value):
+                problems.append("%s.%s must be a whole number, got %g" % (path, key, value))
+        if warm_sent is not None or warm_sales is not None:
+            contacts = 0 if warm_network is None else warm_network.reachable_contacts
+            if contacts <= 0:
+                problems.append(
+                    "%s.warm_sent and warm_sales need warm_network.reachable_contacts: add the warm network "
+                    "or leave them out" % path
+                )
+            elif warm_sent is not None and warm_sent > contacts:
+                problems.append(
+                    "%s.warm_sent (%g) cannot exceed warm_network.reachable_contacts (%d)" % (path, warm_sent, contacts)
+                )
+        if warm_sales is not None:
+            if sales is not None and warm_sales > sales:
+                problems.append("%s.warm_sales (%g) cannot exceed %s.sales (%g)" % (path, warm_sales, path, sales))
+            if warm_sent is not None and warm_sales > warm_sent:
+                problems.append(
+                    "%s.warm_sales (%g) cannot exceed %s.warm_sent (%g)" % (path, warm_sales, path, warm_sent)
+                )
+            elif warm_sent is None and warm_network is not None and warm_sales > warm_network.reachable_contacts:
+                problems.append(
+                    "%s.warm_sales (%g) cannot exceed warm_network.reachable_contacts (%d)"
+                    % (path, warm_sales, warm_network.reachable_contacts)
+                )
+        if len(problems) > count_before or product is None:
+            continue
+        results.append(
+            LaunchResult(
+                product=product.strip(),
+                days=int(days),
+                views=float(views),
+                sales=float(sales),
+                price=price,
+                warm_sent=None if warm_sent is None else float(warm_sent),
+                warm_sales=None if warm_sales is None else float(warm_sales),
+            )
         )
-        return None
-    if viewers == 0:
-        return None
-    return PastSales(count=count, viewers=viewers, avg_price=avg_price)
+    return results or None
+
+
+def unset_segment_warning(index: int) -> str:
+    """The profile warning for a candidate with no target_segment (the report drops it for infeasible ones)."""
+    return "candidate_products[%d].target_segment is not set: segment share treated as neutral" % index
 
 
 def _parse_candidates(
@@ -791,7 +1015,7 @@ def _parse_candidates(
         segment = item.get("target_segment")
         if not isinstance(segment, str) or not segment.strip():
             segment = "all"
-            warnings.append(path + ".target_segment is not set: segment share treated as neutral")
+            warnings.append(unset_segment_warning(i))
         elif known_segments and normalise_segment(segment) not in known_segments | set(ALL_SEGMENT_NAMES):
             warnings.append(
                 "%s.target_segment %r is not listed in audience.segments: share treated as neutral"
@@ -912,6 +1136,7 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
     candidates = _parse_candidates(
         data.get("candidate_products"), audience, problems, warnings, experience
     )
+    launch_results = _parse_launch_results(data.get("launch_results"), candidates, problems, warm_network)
     as_of_year = None
     if data.get("as_of") is not None:
         when = parse_date(data["as_of"]) if isinstance(data["as_of"], str) else None
@@ -945,6 +1170,7 @@ def parse_profile(data: Dict[str, Any]) -> Profile:
         experience=experience,
         as_of_year=as_of_year,
         warm_network=warm_network,
+        launch_results=launch_results,
     )
 
 

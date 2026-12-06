@@ -9,7 +9,9 @@ in NESTED against its TypeScript type, key by key:
 - a null in the response only arrives where the field is typed `| null`.
 
 Marcus covers the full output; zero_audience covers the warm-only case, where
-the sanity rate is null; tiny_account covers a profile without a warm network.
+the sanity rate is null; tiny_account covers a profile without a warm network;
+marcus_after_launch_flop covers the after_launch block, and with 5 hours a
+week its pivot_brief; marcus_referral covers the referral block.
 Standard library only.
 
     .venv/bin/python -m pytest api/tests/test_model_result_types.py
@@ -26,7 +28,22 @@ from api import server as api_server
 
 REPO = Path(__file__).resolve().parents[2]
 TYPES = REPO / "api" / "model_result.ts"
-EXAMPLES = ("marcus_banker_bb.json", "zero_audience.json", "tiny_account.json")
+EXAMPLES = (
+    "marcus_banker_bb.json",
+    "zero_audience.json",
+    "tiny_account.json",
+    "marcus_after_launch_flop.json",
+    "marcus_referral.json",
+)
+# Built from an example in memory: (base example, change to the profile). The
+# flop with 5 hours a week pivots without --ai-assisted (the API default), so
+# it reaches pivot_brief.
+DERIVED = {
+    "marcus_after_launch_flop.json, 5 h a week": (
+        "marcus_after_launch_flop.json",
+        lambda profile: profile["constraints"].update(hours_per_week=5),
+    ),
+}
 
 # Where each checked type sits in the response. "[]" means every item of a
 # list. A block that is null in a run is skipped there; whether it may be
@@ -54,6 +71,32 @@ NESTED = {
     "warm_network": "WarmNetwork",
     "warm_network.outreach_rates": "OutreachRates",
     "key_assumption": "KeyAssumption",
+    "referral": "Referral",
+    "referral.by_hop[]": "ReferralHop",
+    "referral.per_ticket[]": "ReferralTicket",
+    "referral.observed": "ReferralObserved",
+    "referral.observed.reshare_p": "ReferralParameter",
+    "referral.observed.open_rate": "ReferralParameter",
+    "referral.observed.by_hop[]": "ReferralObservedHop",
+    "after_launch": "AfterLaunch",
+    "after_launch.launched[]": "AfterLaunchLaunched",
+    "after_launch.launched[].observed": "AfterLaunchObserved",
+    "after_launch.launched[].posterior": "AfterLaunchPosterior",
+    "after_launch.launched[].posterior_with_creator": "AfterLaunchPosterior",
+    "after_launch.launched[].warm": "AfterLaunchWarm",
+    "after_launch.continue": "AfterLaunchOption",
+    "after_launch.alternatives[]": "AfterLaunchOption",
+    "after_launch.pivot_brief": "PivotBrief",
+    "after_launch.pivot_brief.idea": "PivotBriefIdea",
+    "after_launch.pivot_brief.must_differ_from": "PivotBriefDiffer",
+    "surface": "Surface",
+    "surface.x": "SurfaceAxis",
+    "surface.y": "SurfaceAxis",
+    "surface.current": "SurfaceCurrent",
+    "best_pair": "Pair",
+    "best_pair.revenue": "Distribution",
+    "pairs[]": "Pair",
+    "pairs[].revenue": "Distribution",
     "fit_spread": "FitSpread",
     "winners_curse": "WinnersCurse",
     "creator_heterogeneity": "CreatorHeterogeneity",
@@ -110,8 +153,12 @@ def run_examples():
     out = {}
     try:
         url = "http://127.0.0.1:%d/run?seed=42" % server.server_address[1]
-        for name in EXAMPLES:
-            body = (REPO / "model" / "examples" / name).read_bytes()
+        bodies = [(name, (REPO / "model" / "examples" / name).read_bytes()) for name in EXAMPLES]
+        for name, (base, change) in DERIVED.items():
+            profile = json.loads((REPO / "model" / "examples" / base).read_text(encoding="utf-8"))
+            change(profile)
+            bodies.append((name, json.dumps(profile).encode("utf-8")))
+        for name, body in bodies:
             req = urllib.request.Request(url, data=body, method="POST")
             req.add_header("Content-Type", "application/json")
             with urllib.request.urlopen(req, timeout=180) as resp:

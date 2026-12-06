@@ -36,6 +36,10 @@ export type Distribution = {
   median: number;
   /** 10th percentile. */
   p10: number;
+  /** 25th percentile. */
+  p25: number;
+  /** 75th percentile. */
+  p75: number;
   /** 90th percentile. */
   p90: number;
   /** Standard deviation over draws. */
@@ -143,6 +147,12 @@ export type ModelResult = {
   stability: Stability | null;
   /** How the top product moves with the outreach rate; null without a direct outreach channel. */
   key_assumption: KeyAssumption | null;
+  /** P(first sale) and expected revenue for the #1 product over price x reach; null when switched off or #1 is infeasible. */
+  surface: Surface | null;
+  /** The referral chain; null unless warm_network.referral.enabled. Reported only, never in the ranking. */
+  referral: Referral | null;
+  /** Keep, pivot or next product after a launch; null unless the profile has launch_results. Always the last key. */
+  after_launch: AfterLaunch | null;
   /** A few plain-language sentences summarising the result. */
   summary: string;
 };
@@ -471,8 +481,12 @@ export type FanChart = {
   day: number[];
   /** 10th percentile of cumulative revenue by day. */
   p10: number[];
+  /** 25th percentile of cumulative revenue by day. */
+  p25: number[];
   /** Median cumulative revenue by day. */
   p50: number[];
+  /** 75th percentile of cumulative revenue by day. */
+  p75: number[];
   /** 90th percentile of cumulative revenue by day. */
   p90: number[];
 };
@@ -925,6 +939,265 @@ export type Perturbations = {
   ranged: Record<string, number[] | Record<string, number[]>>;
 };
 
+/** Decision surface for the #1 product. Rows are y (reach), columns are x (price): p_sale[i][j] is at y.values[i], x.values[j]. */
+export type Surface = {
+  /** Name of the #1 product. */
+  product: string;
+  /** Price axis: log-spaced from 0.25x to 4x the product's price, clamped to $5 to $500. */
+  x: SurfaceAxis;
+  /** Reach axis: multiples of the expected promo impressions, or of the warm contacts without an audience. */
+  y: SurfaceAxis;
+  /** Chance of a first sale at each grid point (rows y, columns x). */
+  p_sale: number[][];
+  /** Expected revenue in dollars at each grid point (rows y, columns x). */
+  expected: number[][];
+  /** The product as ranked: its price, reach 1x, and the surface's figures there. */
+  current: SurfaceCurrent;
+  /** Monte Carlo draws behind each grid point. */
+  draws_per_point: number;
+  /** What the reach axis scales. */
+  axis: "promo_impressions" | "warm_contacts";
+  /** How to read the grid, for display. */
+  note: string;
+};
+
+export type SurfaceAxis = {
+  /** Axis label for display. */
+  label: string;
+  /** Grid values, ascending. */
+  values: number[];
+};
+
+export type SurfaceCurrent = {
+  /** The product's price. */
+  x: number;
+  /** Always 1 (the expected reach). */
+  y: number;
+  /** Chance of a first sale at this point. */
+  p_sale: number;
+  /** Expected revenue at this point. */
+  expected: number;
+  /** Standard error of that expected revenue. */
+  expected_se: number;
+};
+
+/** Keep, pivot or next product after a launch (model/after_launch.py). */
+export type AfterLaunch = {
+  /** One entry per launched product. */
+  launched: AfterLaunchLaunched[];
+  /** Continuing the launched product (the best one, if several were launched) for the next 30 days. */
+  continue: AfterLaunchOption;
+  /** Every other candidate for the next 30 days: those that fit the remaining hours in rank order, then the rest. */
+  alternatives: AfterLaunchOption[];
+  /** The 30-day hours budget minus the launched products' creation hours, floored at 0. */
+  remaining_hours: number;
+  /** too_early (too little data); pivot (it underperformed and a fitting alternative is ahead by more than 2 points); next_product (it sells as predicted, keeps selling, and a fitting alternative is ahead by more than 2 points: launch that next); keep (otherwise). */
+  verdict: "too_early" | "keep" | "pivot" | "next_product";
+  /** The product to launch next on a pivot or next_product; null otherwise. */
+  switch_to: string | null;
+  /** One plain-English line with the numbers, for display. */
+  reason: string;
+  /** What the next idea needs; null unless the verdict is pivot. */
+  pivot_brief: PivotBrief | null;
+  /** Share of a launch's evidence attributed to the creator (rho): the creator's share of the variance of the launched product's log rate in this profile's prior (about 0.92 for Marcus). */
+  creator_share: number;
+  /** Weight on the observed data below which the verdict is too_early. */
+  min_weight: number;
+  /** Notes on the pooling share, the hours budget, direct outreach (contacts used up, the re-ask factor) and repeat reach. */
+  assumptions: string[];
+};
+
+/** The referral chain (model/referral.py). */
+export type Referral = {
+  /** Branching factor r = reshare probability x fanout x open rate (mean over draws). Below 1, chains die out. */
+  r: number;
+  /** [p10, p90] of r. */
+  r_interval: number[];
+  /** One row per hop, 1 to 6, for the #1 ticket (or the launched product). Hop 1 is the creator's own messages. */
+  by_hop: ReferralHop[];
+  /** Expected buyers from hop 2 on: what the chain adds to the warm sales already in the ticket. */
+  extra_buyers: number;
+  /** Every ticket's chance of a first sale without and with the chain's buyers from hop 2 on. */
+  per_ticket: ReferralTicket[];
+  /** First hop where expected recipients fall below 1; null if it never does within 6 hops. */
+  drops_off_at_hop: number | null;
+  /** The posteriors after referral_observed; null without observed data. */
+  observed: ReferralObserved | null;
+  /** Plain-language notes on the chain's assumptions. */
+  assumptions: string[];
+};
+
+export type ReferralHop = {
+  /** 1 = sent directly by the creator. */
+  hop: number;
+  /** Expected recipients at this hop. */
+  recipients: number;
+  /** Expected buyers at this hop (hop 1's are already in the ticket's warm sales). */
+  buyers: number;
+  recipients_p10: number;
+  recipients_p90: number;
+  buyers_p10: number;
+  buyers_p90: number;
+};
+
+export type ReferralTicket = {
+  /** Ticket name. */
+  name: string;
+  /** The ticket's chance of at least one sale in 30 days (its p_at_least_one_sale). */
+  p_first_sale_without: number;
+  /** The same with the chain's buyers from hop 2 on. */
+  p_first_sale_with: number;
+};
+
+export type ReferralObserved = {
+  /** Posterior of the reshare probability. */
+  reshare_p: ReferralParameter;
+  /** Posterior of the open rate. */
+  open_rate: ReferralParameter;
+  /** The observed hops, with each hop's posterior purchase rate per recipient. */
+  by_hop: ReferralObservedHop[];
+};
+
+export type ReferralParameter = {
+  mean: number;
+  p10: number;
+  p90: number;
+};
+
+export type ReferralObservedHop = {
+  hop: number;
+  sent: number;
+  opened: number;
+  bought: number;
+  reshared: number;
+  /** Posterior mean purchase rate per recipient at this hop. */
+  purchase_rate_mean: number;
+};
+
+/** The brief for the next idea after a pivot. */
+export type PivotBrief = {
+  /** Build hours left this month (same as after_launch.remaining_hours). */
+  remaining_hours: number;
+  /** Highest price at which a new download with average fit, for the main segment, keeps P(first sale in 30 days) >= 0.5 under the revised beliefs; equals max_price_searched when price is not what holds it back; null if none reaches 0.5 even at $5. */
+  max_price_for_50pct: number | null;
+  /** Top of the price range searched: where the calibrated price response stops (about $212), at most $500. */
+  max_price_searched: number;
+  /** The hypothetical idea that price was found for. */
+  idea: PivotBriefIdea;
+  /** The flopped product: the next idea should change at least one of these. */
+  must_differ_from: PivotBriefDiffer;
+  /** One plain-English line, for display. */
+  brief: string;
+};
+
+export type PivotBriefIdea = {
+  /** Always "download". */
+  type: string;
+  /** The candidates' average fit score. */
+  fit_score: number;
+  /** The audience segment with the largest share ("all segments" without segments). */
+  target_segment: string;
+};
+
+export type PivotBriefDiffer = {
+  /** The flopped product's format. */
+  type: string;
+  /** Its price. */
+  price: number;
+  /** Its target segment. */
+  target_segment: string;
+  /** Always "change at least one". */
+  rule: string;
+};
+
+export type AfterLaunchLaunched = {
+  /** The launched product. */
+  product: string;
+  /** What was observed. */
+  observed: AfterLaunchObserved;
+  /** The conversion per promo impression the ticket used. */
+  predicted_rate: number;
+  /** The updated conversion of the product alone (Beta). */
+  posterior: AfterLaunchPosterior;
+  /** views / (views + prior size): how much the launch data counts. */
+  weight_on_observed: number;
+  /** The true rate (conversion times the creator multiplier) given the launch. */
+  posterior_with_creator: AfterLaunchPosterior;
+  /** Chance the true rate (with the creator multiplier) is at least the predicted rate. */
+  p_rate_at_least_predicted: number;
+  /** This launch's creator share (rho). */
+  creator_share: number;
+  /** Direct outreach during the launch; null without a warm network. */
+  warm: AfterLaunchWarm | null;
+};
+
+export type AfterLaunchWarm = {
+  /** Contacts messaged for the launch (launch_results[].warm_sent, else every reachable contact). */
+  sent: number;
+  /** True when warm_sent was not given and every reachable contact is assumed messaged. */
+  sent_assumed: boolean;
+  /** Sales from those messages (launch_results[].warm_sales); null when not given. */
+  sales: number | null;
+  /** Predicted purchases per contact messaged. */
+  predicted_rate: number;
+  /** predicted_rate times sent. */
+  expected_sales: number;
+  /** Updated purchases per contact messaged; null without warm_sales. */
+  posterior_rate: number | null;
+};
+
+export type AfterLaunchObserved = {
+  /** Days the figures cover. */
+  days: number;
+  /** Promo impressions. */
+  views: number;
+  /** Sales. */
+  sales: number;
+  /** Price charged. */
+  price: number;
+  /** sales / views. */
+  rate: number;
+  /** The predicted rate times views. */
+  expected_sales: number;
+};
+
+export type AfterLaunchPosterior = {
+  /** Posterior mean conversion. */
+  mean: number;
+  /** Central interval [low, high]. */
+  interval: number[];
+  /** Level of that interval (0.8). */
+  interval_level: number;
+};
+
+export type AfterLaunchOption = {
+  /** Product name. */
+  product: string;
+  /** Price. */
+  price: number;
+  /** Chance of at least one sale in the next 30 days. */
+  p_first_sale_next_30: number;
+  /** Expected revenue in the next 30 days. */
+  ev: number;
+  /** Expected sales in the next 30 days. */
+  expected_sales: number;
+  /** New creator hours to build it (0 when continuing). */
+  build_hours: number;
+  /** False when it cannot sell at all (for example calls when calls are off). */
+  feasible: boolean;
+  /** Feasible and its build fits remaining_hours. */
+  fits_remaining_hours: boolean;
+  /** Launch evidence this option was updated with: views (in its own rate's units) and sales. */
+  evidence_views: number;
+  evidence_sales: number;
+  /** Expected sales from direct outreach in the next 30 days. */
+  warm_expected_sales: number;
+  /** Promo impressions as a share of a fresh launch's: the repeat-reach factor (0.4) when continuing, 1 otherwise. */
+  reach_factor: number;
+  /** Direct outreach against the main run: the launch's update times the contacts still available (0 when continuing after every contact was messaged; the re-ask factor for contacts asked again). */
+  warm_factor: number;
+};
+
 export type KeyAssumption = {
   /** Parameter tested, in words: "outreach purchase rate". */
   parameter: string;
@@ -1098,7 +1371,17 @@ export type ModelProfile = {
   /** Required: platform aggregates only, no data about individual followers. */
   audience: ModelProfileAudience;
   /** Sales history; null or omitted when the creator has never sold. */
-  past_sales?: { count: number; viewers: number; avg_price?: number | null } | null;
+  past_sales?: {
+    count: number;
+    viewers: number;
+    avg_price?: number | null;
+    /** Sales from contacts asked directly, part of count; with warm_asked. They update the outreach rate. */
+    warm_count?: number | null;
+    /** Contacts asked; with warm_count. */
+    warm_asked?: number | null;
+  } | null;
+  /** After a launch: what each launched product did. Adds the after_launch block to the result. */
+  launch_results?: ModelProfileLaunchResult[] | null;
   /** Required: at least one product. */
   candidate_products: ModelProfileProduct[];
   /** Display only: marks an invented persona. */
@@ -1218,10 +1501,45 @@ export type ModelProfileWarmNetwork = {
   source?: string;
   /** Display: who the contacts are. */
   notes?: string;
+  /** The referral chain: contacts who opted in to hear about the launch. */
+  referral?: { enabled: boolean; opted_in_contacts: number } | null;
+  /** Observed referral figures per hop after launch, hops 1, 2, 3 in order. Needs referral. */
+  referral_observed?: ModelProfileReferralHop[] | null;
+};
+
+/** One hop of observed referral figures (model/schema.md, warm_network.referral_observed[]). */
+export type ModelProfileReferralHop = {
+  /** 1 = sent directly by the creator; consecutive from 1. */
+  hop: number;
+  sent: number;
+  /** At most sent. */
+  opened: number;
+  /** At most opened. */
+  bought: number;
+  /** At most opened. */
+  reshared: number;
 };
 
 /** Fit as a number, an object with mean and sd, or a list of samples. */
 export type FitScore = number | { mean: number; sd?: number; source?: string } | number[];
+
+/** One launched product's results (model/schema.md, launch_results[]). */
+export type ModelProfileLaunchResult = {
+  /** Must match a candidate_products[].name exactly; one entry per product. */
+  product: string;
+  /** Days since launch the figures cover, 1 to 30. */
+  days: number;
+  /** Promo impressions (views of the promotion posts), more than 0. */
+  views: number;
+  /** Whole number of sales, 0 to views. */
+  sales: number;
+  /** Price charged; defaults to the candidate's price. */
+  price?: number | null;
+  /** Contacts messaged directly, at most warm_network.reachable_contacts; all of them when left out. */
+  warm_sent?: number | null;
+  /** Sales from those messages, part of sales; updates the outreach rate when given. */
+  warm_sales?: number | null;
+};
 
 export type ModelProfileProduct = {
   /** Required, unique. */

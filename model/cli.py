@@ -43,6 +43,8 @@ def _config_from_args(args: argparse.Namespace) -> ModelConfig:
         overrides["ai_assisted"] = True
     if getattr(args, "cart_close", False):
         overrides["launch_cart_close"] = True
+    if getattr(args, "no_surface", False):
+        overrides["surface"] = False
     return replace(DEFAULT_CONFIG, **overrides)
 
 
@@ -95,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--cart-close",
         action="store_true",
         help="close the cart on day 7 of the launch: about 40%% of launch sales move into the last two days",
+    )
+    run.add_argument(
+        "--no-surface",
+        action="store_true",
+        help="skip the decision surface (P(first sale) and expected revenue over price x reach for #1)",
     )
 
     cal = sub.add_parser("calibrate", help="compare synthetic creators with Stan tier means")

@@ -477,9 +477,9 @@ CREATOR_SIGMA_H_RANGE: Tuple[float, float] = (1.2, 2.0)
 # same (1 - w) narrows sigma_warm.
 
 # DERIVED / ANALOGUE: sigma_warm 1.0, the creator-level spread of sales to
-# contacts messaged directly. Scharf and Smith (2014), CESifo Working Paper
-# 4879, 39,238 JustGiving pages: a page collects on average 14.5 donations
-# against a median of 9, a mean / median ratio of about 1.6. For a lognormal
+# contacts messaged directly. Scharf and Smith (2016), CESifo Working Paper
+# 5952 (https://www.ifo.de/DocDL/cesifo1_wp5952.pdf), 39,238 JustGiving
+# pages: a page collects on average 14.5 donations against a median of 9, a mean / median ratio of about 1.6. For a lognormal
 # mean / median = exp(sigma^2 / 2), so sigma = sqrt(2 ln 1.6) = 0.97. Giving to
 # a friend's page stands in for buying a friend's product. Sensitivity range
 # 0.6 to 1.6 (up to the posts' sigma_H) in the rank stability check.
@@ -633,6 +633,150 @@ STABILITY_GRID_POINTS: int = 21
 STABILITY_DRAWS: int = 2_000
 
 # ---------------------------------------------------------------------------
+# AFTER LAUNCH (keep or pivot; only when the profile has launch_results)
+# ---------------------------------------------------------------------------
+# A launched product's observed views and sales update its own conversion
+# (Beta prior at the ticket's predicted rate, worth PRIOR_PSEUDO_SALES), and
+# a share of that evidence updates the creator-level conversion of the other
+# candidates (partial pooling). None of these is in the rank stability check.
+
+# SOURCED: the real-world split, not used by the verdict. Share of the
+# variance in success due to the creator rather than the work, 0.45,
+# documented range 0.20 to 0.55. With one observation, the weight a flop puts
+# on the creator equals the creator's share of the variance in success.
+# The engine's prior currently has less product-level spread than this, so
+# the verdict uses the prior's own split for coherence: Var(log H) /
+# (Var(log H) + Var(log c)) for the launched product, with H the creator
+# multiplier and c the product's conversion draws (about 0.92 for Marcus).
+# Adding product-level spread to match is a planned change (it would change
+# the main simulation).
+# - Janosov, Battiston and Sinatra, "Success and luck in creative careers"
+#   (https://arxiv.org/abs/1909.07956): per-work luck explains 0.507 to 0.555
+#   of the variance in log success across books, music, film and science, so
+#   the creator share is about 0.45 to 0.49.
+# - Sinatra et al. 2016, Science, "Quantifying the evolution of individual
+#   scientific impact": creator share about 0.18 where the individual item
+#   dominates; the lower bound of the range.
+# - Butticè, Colombo and Wright, "Serial Crowdfunding, Social Capital, and
+#   Project Success": repeat creators succeed more (45.8% vs 28.8%), mostly
+#   through their backer community, and the effect fades after about 1.5
+#   years.
+REAL_WORLD_CREATOR_SHARE: float = 0.45
+REAL_WORLD_CREATOR_SHARE_RANGE: Tuple[float, float] = (0.20, 0.55)
+# SETTING: the creator share the verdict uses. A negative value (the default)
+# means the prior's own split for the profile and product; a value from 0 to 1
+# fixes it (for sensitivity checks).
+AFTER_LAUNCH_CREATOR_SHARE_FROM_PRIOR: float = -1.0
+# SETTING: below this weight on the observed data the verdict is "too_early".
+AFTER_LAUNCH_MIN_WEIGHT: float = 0.25
+# SETTING: the central interval reported for the updated conversion rate.
+AFTER_LAUNCH_INTERVAL: float = 0.80
+# SETTING: posterior draws for that interval and for P(rate >= predicted).
+AFTER_LAUNCH_POSTERIOR_DRAWS: int = 100_000
+
+# ASSUMPTION: second ask to the same contacts for a different product, as a
+# share of the first ask's yield, 0.5, documented range 0.3 to 0.8. Contacts
+# messaged for the launch may be asked again for another product at this
+# factor; continuing the same product gets no fresh sales from them. No study
+# measures asking friends to buy a second product: 0.5 reflects a short gap
+# and the social cost of re-asking friends.
+# - Adena and Huck 2019, "Giving once, giving twice"
+#   (https://discovery-pp.ucl.ac.uk/10068574/1/Huck_ii17-305r2_edited.pdf):
+#   year-2 non-donors gave at about 0.8 to 1.1x the first-ask rate, but they
+#   were strangers asked a year apart; the top of the range.
+# - Damgaard and Gravert, "The hidden costs of nudging"
+#   (https://repec.econ.au.dk/repec/afn/wp/16/wp16_03.pdf): reminders raised
+#   unsubscribes from 2.14% to 3.67%, a relationship cost of asking again.
+# - Leskovec, Adamic and Huberman 2007, "The dynamics of viral marketing"
+#   (https://arxiv.org/abs/physics/0509039): recommendations between the same
+#   two people lose effect after 2 to 3; the direction only.
+AFTER_LAUNCH_REASK_FACTOR: float = 0.5
+AFTER_LAUNCH_REASK_FACTOR_RANGE: Tuple[float, float] = (0.3, 0.8)
+# SOURCED (indirect): promo impressions when continuing the launched product,
+# as a share of a fresh launch's, 0.4, documented range 0.25 to 0.6. The same
+# audience has already seen the offer, and the likeliest buyers saw the
+# launch. Other products get full fresh reach (new product, new hook).
+# - Damgaard and Gravert, "The hidden costs of nudging"
+#   (https://repec.econ.au.dk/repec/afn/wp/16/wp16_03.pdf): a reminder 7 days
+#   after the first ask raised giving from 0.35% to 0.53%, about half the
+#   first ask's yield, with a deadline.
+# - Mailchimp, "The value of a resend campaign, by the numbers"
+#   (https://mailchimp.com/resources/the-value-of-a-resend-campaign-by-the-numbers/):
+#   resending to non-openers added about a third of the original opens.
+# Set below 0.5 because a second month has no new deadline and reaches people
+# who already saw the offer.
+AFTER_LAUNCH_REPEAT_REACH: float = 0.4
+AFTER_LAUNCH_REPEAT_REACH_RANGE: Tuple[float, float] = (0.25, 0.6)
+
+# ---------------------------------------------------------------------------
+# REFERRAL CHAIN (only when warm_network.referral.enabled)
+# ---------------------------------------------------------------------------
+# Reported in its own block, never in the ranking, and none of it is in the
+# rank stability check.
+# Hop 1 is the creator's own messages to contacts who opted in; each opened
+# recipient reshares with probability s to k people, who open with
+# probability o. The branching factor is r = s x k x o: at the central values
+# r = 0.10 x 2.5 x 0.5 = 0.125. r < 1 means chains die out, with an expected
+# tree size of about 1 / (1 - r) per opened seed (1.14 here). Cross-check:
+# Goel, Watts and Goldstein 2012 (https://5harad.com/papers/diffusion.pdf):
+# 73% to 96% of cascades never spread and 94% to 99% of adoptions are within
+# one degree of the seed; Goel, Anderson, Hofman and Watts 2016
+# (https://5harad.com/papers/twiral.pdf): mean cascade size 1.3 on Twitter.
+
+# SOURCED: probability an opened recipient reshares, 0.10, documented range
+# 0.03 to 0.28.
+# - Leskovec, Adamic and Huberman 2007, "The dynamics of viral marketing"
+#   (https://arxiv.org/abs/physics/0509039): 27.8% of buyers recommended the
+#   product; the top of the range (buyers, not all recipients).
+# - Gershon and Jiang 2024: 7.6% to 11.9% of customers made a successful
+#   referral.
+REFERRAL_RESHARE_P: float = 0.10
+REFERRAL_RESHARE_P_RANGE: Tuple[float, float] = (0.03, 0.28)
+# SOURCED: people each resharer sends it to, 2.5, documented range 1 to 10.
+# - Leskovec, Adamic and Huberman 2007: about 2 recommendations per sender for
+#   books and music, about 10 for DVDs.
+REFERRAL_FANOUT: float = 2.5
+REFERRAL_FANOUT_RANGE: Tuple[float, float] = (1.0, 10.0)
+# SOURCED (bracketed): probability a reshared message is opened, 0.5,
+# documented range 0.3 to 0.75.
+# - Jagatic et al. 2007, "Social phishing", controlled experiment
+#   (https://webpages.charlotte.edu/richter/classes/2007/6010/readings/phishing-preprint.pdf):
+#   72% clicked a link in an email that appeared to come from a friend against
+#   16% from an unknown sender; an upper bound, since the link had no sales
+#   framing.
+# - Klaviyo benchmark: brand SMS click rate about 5.6% (vendor figure; a
+#   brand, not a friend, so a floor).
+# The widely repeated "98% of SMS are opened" comes from a 2010 Mobilesquared
+# paper whose authors no longer stand by it (now about 55% read); not used.
+REFERRAL_OPEN_RATE: float = 0.5
+REFERRAL_OPEN_RATE_RANGE: Tuple[float, float] = (0.3, 0.75)
+# ASSUMPTION: purchase rate at hop h is the hop-1 rate x d^(h - 1), d = 0.5,
+# documented range 0.3 to 0.65. Analogy: Christakis and Fowler 2008, "The
+# collective dynamics of smoking in a large social network": contagion falls
+# to about 0.64 of its one-step effect at two steps; the top of the range.
+REFERRAL_HOP_DECAY: float = 0.5
+REFERRAL_HOP_DECAY_RANGE: Tuple[float, float] = (0.3, 0.65)
+# SETTING: the Beta priors on s, o and each hop's purchase rate are worth this
+# many pseudo-recipients; observed referral data updates them.
+REFERRAL_PRIOR_RECIPIENTS: float = 10.0
+# SETTING: hops simulated (hop 1 is the creator's own messages).
+REFERRAL_MAX_DEPTH: int = 6
+
+# ---------------------------------------------------------------------------
+# DECISION SURFACE (reported for the #1 product, not used in the ranking)
+# ---------------------------------------------------------------------------
+# P(first sale) and expected revenue over a grid of price and reach for the
+# #1 ticket, everything else held fixed. Reach is the expected promo
+# impressions, or the warm contacts when the creator has no audience.
+# SETTING: switch, grid size, draws per grid point, the span either side of
+# the current value (0.25x to 4x) and the price clamp ($5 to $500).
+SURFACE: bool = True
+SURFACE_POINTS: int = 12
+SURFACE_DRAWS: int = 2_000
+SURFACE_SPAN: Tuple[float, float] = (0.25, 4.0)
+SURFACE_PRICE_CLAMP: Tuple[float, float] = (5.0, 500.0)
+
+# ---------------------------------------------------------------------------
 # WARM NETWORK
 # ---------------------------------------------------------------------------
 #
@@ -679,10 +823,23 @@ WARM_CONVERSION_MULTIPLIER: float = 1.25
 # SECONDARY / ANALOGUE: none of these sources measures digital product
 # purchases by friends. They are the nearest evidence on how often people one
 # knows put money behind one's ask.
-# - Scharf and Smith (2014), "Relational Altruism and Giving in Social
-#   Groups", CESifo Working Paper 4879: 39,238 JustGiving pages; a page
-#   collects on average 14.5 donations from 329 Facebook friends (about 4.4%),
-#   about GBP 24 per gift. The anchor for the $39-and-under rate.
+#
+# Base rate, up to $39: 5%, BRACKETED rather than measured. It sits between
+# the two kinds of ask a creator's outreach mixes:
+# - Broadcast asks convert about 1% to 5%. Scharf and Smith (2016), CESifo
+#   Working Paper 5952, JustGiving: about 15 donations per page against about
+#   330 Facebook friends (about 4.4%), about GBP 24 per gift.
+#   https://www.ifo.de/DocDL/cesifo1_wp5952.pdf
+# - Personal one-to-one asks convert about 10% to 15%. Aral and Walker (2011),
+#   "Creating Social Contagion Through Viral Product Design", Management
+#   Science: personal invitations, 16 adoptions of 160 (10%).
+#   https://pdodds.w3.uvm.edu/teaching/courses/2009-08UVM-300/docs/others/2011/aral2011a.pdf
+#   DellaVigna, List and Malmendier, "Testing for Altruism and Social Pressure
+#   in Charitable Giving", NBER Working Paper 15629: about 15% of those asked
+#   in person at the door gave. https://www.nber.org/papers/w15629.pdf
+# The 1% to 15% range spans both kinds of ask.
+#
+# Other evidence behind the shape:
 # - Meer (2011), "Brother, Can You Spare a Dime? Peer Pressure in Charitable
 #   Solicitation", Journal of Public Economics 95(7-8): social ties raise the
 #   probability of giving, not the amount. Supports a per-contact rate that
@@ -697,9 +854,12 @@ WARM_CONVERSION_MULTIPLIER: float = 1.25
 #   American Sociological Review 63(5), from the General Social Survey:
 #   discussing price with friends is "usually awkward" for 73%. Supports a
 #   lower rate at higher prices.
-# ASSUMPTION: the price anchors and the log-linear step between them, the
-# 2.5% at $99 and up, and the 2% for calls (a booked hour asks more of a
-# friend than a download). The ranges are wide on purpose.
+#
+# ASSUMPTION: the 5% central value within its bracket. ASSUMPTION: the $99
+# slope, that is the price anchors, the log-linear step between them and the
+# 2.5% at $99 and up (direction supported by DiMaggio and Louch 1998;
+# magnitude not measured). ASSUMPTION: the 2% for calls (a booked hour asks
+# more of a friend than a download). The ranges are wide on purpose.
 OUTREACH_RATE_LOW_PRICE: float = 0.05
 OUTREACH_RATE_LOW_PRICE_RANGE: Tuple[float, float] = (0.01, 0.15)
 OUTREACH_RATE_HIGH_PRICE: float = 0.025
@@ -710,11 +870,15 @@ OUTREACH_RATE_CALL_RANGE: Tuple[float, float] = (0.01, 0.03)
 OUTREACH_LOW_PRICE: float = 39.0
 OUTREACH_HIGH_PRICE: float = 99.0
 
-# ASSUMPTION: tie strength. When the profile splits its contacts into close
-# contacts and acquaintances, close contacts buy at 2x the rate above and
-# acquaintances at 0.5x. Direction supported by Meer (2011): stronger ties
-# raise the probability of giving. The sizes are our choice. Contacts given
-# only as reachable_contacts buy at the rate above (1x).
+# ASSUMPTION: tie strength weights. When the profile splits its contacts into
+# close contacts and acquaintances, close contacts buy at 2x the rate above
+# and acquaintances at 0.5x. Direction supported by Brown and Reingen (1987),
+# "Social Ties and Word-of-Mouth Referral Behavior", Journal of Consumer
+# Research 14(3), and Bapna et al. (2017), "Trust and the Strength of Ties in
+# Online Social Networks: An Exploratory Field Experiment", MIS Quarterly
+# 41(1), both finding stronger ties more influential, and by
+# Meer (2011) above; the 2x and 0.5x magnitudes are not measured. Contacts
+# given only as reachable_contacts buy at the rate above (1x).
 OUTREACH_TIE_MULTIPLIER: Dict[str, float] = {"close": 2.0, "acquaintance": 0.5, "unspecified": 1.0}
 
 # ASSUMPTION: the outreach rate is flagged as the key assumption when direct
@@ -744,10 +908,14 @@ CALLS_PER_HOUR: float = 1.0
 # range the rank stability check draws from. The hours budget rule is
 # unchanged: hours_per_week x WEEKS_PER_MONTH.
 #
-# Download, a PDF guide of about 5,000 words: 12 h (4 to 25). Orbit Media's
-# 2026 blogger survey (n = 1,042) puts writing speed at about 400 words an
-# hour. Templates and checklists: 5 h (1 to 10), a rule of thumb only.
-# SOURCED (guide: Orbit Media 2026). ASSUMPTION (template: rule of thumb).
+# Download, a short PDF guide of about 5,000 words: 12 h (4 to 25).
+# SOURCED (short-guide case): Orbit Media's 2026 blogger survey (n = 1,042,
+# self-reported, 92% use AI) puts a 1,312-word post at about 3 h 20 min, about
+# 390 words an hour, so 5,000 words is about 12.8 h of writing.
+# https://www.orbitmedia.com/blog/blogging-statistics/
+# A longer guide of about 10,000 words plus layout would take about 18 to 30 h;
+# the stability range (4 to 25 h) reaches into that, though not its top end.
+# Templates and checklists: 5 h (1 to 10). ASSUMPTION (template: rule of thumb).
 DOWNLOAD_HOURS: Dict[str, float] = {"guide": 12.0, "template": 5.0}
 DOWNLOAD_HOURS_RANGE: Dict[str, Tuple[float, float]] = {"guide": (4.0, 25.0), "template": (1.0, 10.0)}
 # ASSUMPTION: a download is a guide unless the profile says "template".
@@ -786,9 +954,14 @@ MEETING_PREP_HOURS: float = 0.5
 
 # --ai-assisted (off by default): cut the writing and graphics share of the
 # creation hours by AI_WRITING_CUT. Never recording or live delivery.
-# ASSUMPTION: 30% (range 20 to 40%). Noy and Zhang 2023, Science (randomised:
-# about 40% faster on writing tasks); ATD 2025 survey (37% say AI greatly
-# reduced design time); Tucker 2025 estimate (about 18% on a full course).
+# ASSUMPTION: 30% (range 20 to 40%), informed by:
+#   Noy and Zhang 2023, Science: randomised trial, n = 453 professionals, 40%
+#   less time on writing tasks with ChatGPT.
+#   https://conference.nber.org/conf_papers/f184551.pdf
+#   Dell'Acqua et al. 2023, BCG field experiment: 758 consultants, 25% faster
+#   on tasks inside the AI frontier.
+#   ATD 2025 survey (37% say AI greatly reduced design time); Tucker 2025
+#   estimate (about 18% on a full course).
 # SETTING: switch for --ai-assisted (off by default; the demo turns it on).
 AI_ASSISTED: bool = False
 # ASSUMPTION: the 30% cut and its 20 to 40% range (sources above).
@@ -1104,6 +1277,23 @@ class ModelConfig:
     experience_fit_shift: float = EXPERIENCE_FIT_SHIFT
     fit_spread_warning: float = FIT_SPREAD_WARNING
     stability: bool = STABILITY
+    surface: bool = SURFACE
+    surface_points: int = SURFACE_POINTS
+    surface_draws: int = SURFACE_DRAWS
+    surface_span: Tuple[float, float] = SURFACE_SPAN
+    surface_price_clamp: Tuple[float, float] = SURFACE_PRICE_CLAMP
+    after_launch_creator_share: float = AFTER_LAUNCH_CREATOR_SHARE_FROM_PRIOR
+    after_launch_min_weight: float = AFTER_LAUNCH_MIN_WEIGHT
+    after_launch_interval: float = AFTER_LAUNCH_INTERVAL
+    after_launch_posterior_draws: int = AFTER_LAUNCH_POSTERIOR_DRAWS
+    after_launch_reask_factor: float = AFTER_LAUNCH_REASK_FACTOR
+    after_launch_repeat_reach: float = AFTER_LAUNCH_REPEAT_REACH
+    referral_reshare_p: float = REFERRAL_RESHARE_P
+    referral_fanout: float = REFERRAL_FANOUT
+    referral_open_rate: float = REFERRAL_OPEN_RATE
+    referral_hop_decay: float = REFERRAL_HOP_DECAY
+    referral_prior_recipients: float = REFERRAL_PRIOR_RECIPIENTS
+    referral_max_depth: int = REFERRAL_MAX_DEPTH
     stability_runs: int = STABILITY_RUNS
     stability_loading_concentration: float = STABILITY_LOADING_CONCENTRATION
     stability_experience_range: float = STABILITY_EXPERIENCE_RANGE

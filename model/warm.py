@@ -110,6 +110,29 @@ def warm_conversion_factor(profile: Profile, config: ModelConfig = DEFAULT_CONFI
     return 1.0 if effect is None else effect.conversion_multiplier
 
 
+def past_outreach_factor(profile: Profile, config: ModelConfig = DEFAULT_CONFIG) -> float:
+    """How far past direct-outreach sales move the outreach rate (1.0 without them).
+
+    With past_sales.warm_count sales from warm_asked contacts asked, the rate
+    per contact q (the outreach rate at the past average price, or the
+    low-price rate, times the tie weighting per contact) gets a Beta update
+    worth the prior's pseudo-sales k: (k + warm_count) / (k / q + warm_asked),
+    returned as a ratio to q. Every product's outreach is scaled by it.
+    """
+    past = profile.past_sales
+    if past is None or past.warm_count is None or past.warm_asked is None:
+        return 1.0
+    effect = warm_effect(profile, config)
+    if effect is None or effect.weighted_contacts <= 0 or effect.reachable_contacts <= 0:
+        return 1.0
+    price = float(past.avg_price) if past.avg_price else float(config.outreach_low_price)
+    q = outreach_rate(price, None, config) * effect.weighted_contacts / effect.reachable_contacts
+    if q <= 0:
+        return 1.0
+    k = float(config.prior_pseudo_sales)
+    return (k + float(past.warm_count)) / (k + float(past.warm_asked) * q)
+
+
 def outreach_expected_sales(
     profile: Profile,
     config: ModelConfig = DEFAULT_CONFIG,
@@ -119,14 +142,19 @@ def outreach_expected_sales(
     """Expected sales from direct outreach in the launch window, before the product's scale.
 
     Weighted contacts x the outreach rate at ``price`` and ``product_type``
-    (the low-price rate when no price is given). 0 without a warm network.
+    (the low-price rate when no price is given), times ``past_outreach_factor``
+    when past_sales says how many contacts were asked. 0 without a warm network.
     ``simulate.outreach_scales`` scales it per product.
     """
     effect = warm_effect(profile, config)
     if effect is None:
         return 0.0
     rate = outreach_rate(config.outreach_low_price if price is None else float(price), product_type, config)
-    return effect.weighted_contacts * rate
+    expected = effect.weighted_contacts * rate
+    past = profile.past_sales
+    if past is not None and past.warm_count is not None:
+        expected *= past_outreach_factor(profile, config)
+    return expected
 
 
 def _contacts_text(profile: Profile) -> str:
