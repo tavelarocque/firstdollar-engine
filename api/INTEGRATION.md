@@ -12,6 +12,8 @@ Start the API from the repo root. It listens on this machine only.
 | `GET /example` | A complete working profile (Marcus), to copy from. |
 | `POST /run?seed=42&rank_by=p_sale` | Send a profile JSON as the body. You get back the engine's full output, the same document as `python -m model run PROFILE --json`. `seed` defaults to 42, so the same profile gives the same answer. `rank_by` is one of `p_sale` (default), `ev`, `ev_per_hour` or `sharpe`. |
 
+**AI-assisted hours.** Add `ai_assisted=1` (or `true`) to `/run` to run the engine as `--ai-assisted` does: each product's writing and graphics hours are cut by the AI share, so more products fit the creator's time and `ticket.hours.ai_assisted` is true. What moves is the hours, which products fit the time budget (and so the order), and the stability check; for Marcus at seed 42 every chance of a sale and expected revenue is identical, and the top pick holds in 89.9% of stability runs instead of 55.3%. `ai_assisted=0`, `false` or no parameter gives the default run, unchanged. Any other value is a `400 bad_query`. The platform sends `ai_assisted=1` because step 4 builds the product with AI.
+
 Copy-paste examples are in [client_example.sh](client_example.sh). Browser calls are allowed from any `localhost` or `127.0.0.1` port.
 
 **What to send.** A profile in the shape described in [model/schema.md](../model/schema.md). This is the smallest profile that runs:

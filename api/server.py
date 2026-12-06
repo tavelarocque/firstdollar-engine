@@ -5,7 +5,8 @@
 Endpoints:
     POST /run?seed=42&rank_by=p_sale   body: a profile JSON (model/schema.md)
                                        returns the same document as
-                                       `python -m model run PROFILE --json`
+                                       `python -m model run PROFILE --json`;
+                                       &ai_assisted=1 is --ai-assisted
     GET  /example                      the Marcus example profile
     GET  /health                       {"ok": true, "engine_version": ...}
 
@@ -60,8 +61,11 @@ def engine_version() -> str:
     return str(getattr(priors, "MODEL_VERSION", "unknown"))
 
 
-def parse_query(query: str) -> Tuple[int, Optional[str]]:
-    """Read seed and rank_by from the query string."""
+AI_ASSISTED_VALUES = {"1": True, "true": True, "0": False, "false": False}
+
+
+def parse_query(query: str) -> Tuple[int, Optional[str], bool]:
+    """Read seed, rank_by and ai_assisted from the query string."""
     params = parse_qs(query, keep_blank_values=True)
     seed = DEFAULT_SEED
     if "seed" in params:
@@ -74,10 +78,16 @@ def parse_query(query: str) -> Tuple[int, Optional[str]]:
     metrics = tuple(getattr(priors, "RANKING_METRICS", ()))
     if rank_by is not None and metrics and rank_by not in metrics:
         raise ApiError(400, "bad_query", "rank_by must be one of: %s" % ", ".join(metrics), allowed=list(metrics))
-    return seed, rank_by
+    ai_assisted = False
+    if "ai_assisted" in params:
+        raw = params["ai_assisted"][-1].strip().lower()
+        if raw not in AI_ASSISTED_VALUES:
+            raise ApiError(400, "bad_query", "ai_assisted must be 1, true, 0 or false, got %r" % raw, allowed=list(AI_ASSISTED_VALUES))
+        ai_assisted = AI_ASSISTED_VALUES[raw]
+    return seed, rank_by, ai_assisted
 
 
-def run_engine(data: Any, seed: int, rank_by: Optional[str]) -> Dict[str, Any]:
+def run_engine(data: Any, seed: int, rank_by: Optional[str], ai_assisted: bool = False) -> Dict[str, Any]:
     """Validate and run, exactly as `python -m model run --json` does."""
     try:
         profile = parse_profile(data)
@@ -86,17 +96,20 @@ def run_engine(data: Any, seed: int, rank_by: Optional[str]) -> Dict[str, Any]:
     config = priors.DEFAULT_CONFIG
     if rank_by is not None:
         config = replace(config, ranking_metric=rank_by)
+    if ai_assisted:
+        # As the CLI's --ai-assisted: only set when asked, so the default config is untouched.
+        config = replace(config, ai_assisted=True)
     return run_model(profile, config, seed=seed, include_calibration=True)
 
 
-def run_with_timeout(data: Any, seed: int, rank_by: Optional[str], timeout: float) -> Dict[str, Any]:
+def run_with_timeout(data: Any, seed: int, rank_by: Optional[str], timeout: float, ai_assisted: bool = False) -> Dict[str, Any]:
     """Run the engine in a worker thread so a stuck run returns 504, not a hang."""
     result: Dict[str, Any] = {}
 
     def work() -> None:
         try:
             with _ENGINE_LOCK:
-                result["report"] = run_engine(data, seed, rank_by)
+                result["report"] = run_engine(data, seed, rank_by, ai_assisted)
         except BaseException as exc:  # handed back to the request thread
             result["error"] = exc
             result["trace"] = traceback.format_exc()
@@ -194,9 +207,9 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             if (url.path.rstrip("/") or "/") != "/run":
                 raise ApiError(404, "not_found", "Use POST /run, GET /example or GET /health.")
-            seed, rank_by = parse_query(url.query)
+            seed, rank_by, ai_assisted = parse_query(url.query)
             data = self._read_json_body()
-            self._send_json(200, run_with_timeout(data, seed, rank_by, self.timeout_s))
+            self._send_json(200, run_with_timeout(data, seed, rank_by, self.timeout_s, ai_assisted))
 
         self._dispatch(route)
 
